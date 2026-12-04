@@ -1,0 +1,89 @@
+{
+  "name": "layout-scan",
+  "version": "0.1.0",
+  "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, and broken position: sticky — with Agent root-cause export & Playwright CI assertions.",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "layout-scan": "./dist/cli.cjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./playwright": {
+      "types": "./dist/playwright.d.ts",
+      "import": "./dist/playwright.js",
+      "require": "./dist/playwright.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "AGENTS.md",
+    "llms.txt",
+    "skills"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "keywords": [
+    "css",
+    "devtools",
+    "layout-shift",
+    "cls",
+    "z-index",
+    "stacking-context",
+    "position-sticky",
+    "overflow",
+    "playwright",
+    "ai-agents",
+    "typescript",
+    "zero-dependencies"
+  ],
+  "author": {
+    "name": "Yasar Tahir Kose",
+    "email": "ytahirkose@gmail.com",
+    "url": "https://github.com/ytahirkose"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ytahirkose/layout-scan.git"
+  },
+  "homepage": "https://github.com/ytahirkose/layout-scan#readme",
+  "bugs": {
+    "url": "https://github.com/ytahirkose/layout-scan/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@testing-library/react": "^16.3.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "eslint": "^9.39.0",
+    "globals": "^16.5.0",
+    "jsdom": "^26.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,34 @@
+# layout-scan
+
+> Zero-dependency CSS geometry & layout bug diagnostic library (`react-scan` for CSS bugs).
+
+## Exports
+- `layout-scan`:
+  - `scanLayout(options?) => LayoutReport`
+  - `startLayoutScan(options?) => () => void`
+  - `stopLayoutScan() => void`
+  - `diagnoseStackingContext(el) => StackingDiagnosis`
+  - `findTrappedZIndexElements(root?, maxDepth?, minZIndexThreshold?) => StackingIssue[]`
+  - `findBrokenSticky(root?, maxDepth?) => StickyIssue[]`
+  - `findOverflowElements(root?, tolerance?, maxDepth?) => OverflowIssue[]`
+  - `observeLayoutShifts(onShift) => () => void`
+  - `extractReactSource(el) => ReactSourceInfo | undefined`
+  - `formatForAgent(report) => string`
+- `layout-scan/playwright`:
+  - `auditPageLayout(page, options?) => Promise<LayoutReport>`
+  - `expectNoLayoutBugs(page, options?) => Promise<LayoutReport>`
+
+## CLI
+- `npx layout-scan --snippet`
+- `npx layout-scan --ci`
+- `npx layout-scan --agent-prompt`
+- `npx layout-scan --help`
+
+## Key Capabilities
+- Full W3C CSS stacking-context analyzer (15+ triggers including `transform`, `opacity < 1`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `isolation: isolate`, `mix-blend-mode`, `contain`, `will-change`, flex/grid child + `z-index`, positioned + `z-index`, `fixed`/`sticky`)
+- Broken `position: sticky` blocker detector (`ancestor-overflow`, `missing-inset`, `no-scroll-room`)
+- Horizontal overflow detector with clipped-ancestor (`overflow-x: hidden|clip|auto|scroll`) exclusion
+- CLS `PerformanceObserver('layout-shift')` tracker filtering `hadRecentInput`
+- React fiber (`__reactFiber$`) component & `_debugSource` extractor
+- Isolated Shadow DOM HUD (`data-layout-scan-ignore="true"`) with Z-Index Inspect & Copy for Agent
+- Self-contained Playwright/Puppeteer evaluator (`expectNoLayoutBugs`)

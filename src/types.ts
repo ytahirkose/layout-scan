@@ -1,0 +1,277 @@
+/**
+ * React component and source location metadata extracted from a React Fiber node.
+ */
+export interface ReactSourceInfo {
+  /** Resolved React component display name or function/class name. */
+  componentName: string;
+  /** Source file path if `_debugSource` is attached (React dev builds). */
+  fileName?: string;
+  /** 1-based line number in the source file. */
+  lineNumber?: number;
+  /** 1-based column number in the source file. */
+  columnNumber?: number;
+}
+
+/**
+ * Metadata describing an element that establishes a CSS stacking context.
+ */
+export interface StackingContextInfo {
+  /** Unique readable CSS selector path for the stacking context element. */
+  selector: string;
+  /** Lowercase HTML tag name. */
+  tagName: string;
+  /** Computed `z-index` string (e.g. `'auto'`, `'10'`). */
+  zIndex: string;
+  /** Parsed integer `z-index` if numeric, otherwise `null`. */
+  numericZIndex: number | null;
+  /** Human-readable CSS rule reason explaining why this element creates a stacking context. */
+  reason: string;
+  /** CSS property responsible for establishing the stacking context. */
+  property: string;
+  /** Computed value of the CSS property. */
+  value: string;
+  /** Optional React component source owning this element. */
+  reactSource?: ReactSourceInfo;
+}
+
+/**
+ * Full diagnostic report for a single element's `z-index` and stacking context chain.
+ */
+export interface StackingDiagnosis {
+  /** Selector of the inspected element. */
+  elementSelector: string;
+  /** Computed `z-index` string of the inspected element. */
+  zIndex: string;
+  /** Parsed integer `z-index` if numeric, otherwise `null`. */
+  numericZIndex: number | null;
+  /** Optional React component source owning the inspected element. */
+  reactSource?: ReactSourceInfo;
+  /** Ancestor stacking contexts wrapping the element, from nearest to outermost non-root ancestor. */
+  stackingChain: StackingContextInfo[];
+  /** Nearest non-root ancestor stacking context trapping the element's `z-index`, or `null` if untrapped. */
+  trappedBy: StackingContextInfo | null;
+  /** Concise explanation of why the `z-index` is trapped or untrapped. */
+  rootCause: string;
+  /** Actionable 1-line fix recommendation. */
+  suggestedFix: string;
+}
+
+/**
+ * Detected trapped `z-index` issue where a high `z-index` element is scoped inside an unexpected ancestor stacking context.
+ */
+export interface StackingIssue {
+  type: 'stacking';
+  /** Selector of the trapped high `z-index` element. */
+  selector: string;
+  /** Numeric `z-index` of the trapped element. */
+  zIndex: number;
+  /** Selector of the nearest ancestor stacking context trapping this element. */
+  trappedBySelector: string;
+  /** Reason the ancestor establishes a stacking context. */
+  trappedByReason: string;
+  /** CSS property on the ancestor that created the stacking context. */
+  trappedByProperty: string;
+  /** CSS property value on the ancestor. */
+  trappedByValue: string;
+  /** Computed `z-index` on the ancestor. */
+  trappedByZIndex: string;
+  /** Full non-root ancestor stacking context chain. */
+  stackingChain: StackingContextInfo[];
+  /** Optional React source of the trapped element. */
+  reactSource?: ReactSourceInfo;
+  /** Optional React source of the trapping ancestor. */
+  trappedByReactSource?: ReactSourceInfo;
+  /** Human-readable description of the trap. */
+  message: string;
+  /** Actionable 1-line fix recommendation. */
+  suggestedFix: string;
+}
+
+/**
+ * Categorized reason why a `position: sticky` element cannot stick.
+ */
+export type StickyFailureReason = 'ancestor-overflow' | 'missing-inset' | 'no-scroll-room';
+
+/**
+ * Detected broken `position: sticky` element diagnostic.
+ */
+export interface StickyIssue {
+  type: 'sticky';
+  /** Selector of the `position: sticky` element. */
+  selector: string;
+  /** Specific failure mode. */
+  reason: StickyFailureReason;
+  /** Selector of the blocking ancestor (when `reason === 'ancestor-overflow'`). */
+  blockingSelector?: string;
+  /** Overflow CSS property name (`overflow`, `overflow-x`, `overflow-y`) blocking sticky. */
+  overflowProperty?: string;
+  /** Overflow CSS value (`hidden`, `clip`, `auto`, `scroll`). */
+  overflowValue?: string;
+  /** Optional React source of the sticky element. */
+  reactSource?: ReactSourceInfo;
+  /** Optional React source of the blocking ancestor. */
+  blockingReactSource?: ReactSourceInfo;
+  /** Human-readable explanation of why sticky positioning fails. */
+  message: string;
+  /** Actionable 1-line fix recommendation. */
+  suggestedFix: string;
+}
+
+/**
+ * Detected horizontal viewport overflow issue.
+ */
+export interface OverflowIssue {
+  type: 'overflow';
+  /** Selector of the overflowing element. */
+  selector: string;
+  /** Pixels extending past the viewport boundary. */
+  overflowPx: number;
+  /** Overflow side relative to the viewport. */
+  direction: 'right' | 'left' | 'both';
+  /** Bounding geometry snapshot. */
+  rect: {
+    left: number;
+    right: number;
+    width: number;
+  };
+  /** Viewport width (`document.documentElement.clientWidth`) used for comparison. */
+  viewportWidth: number;
+  /** Optional React source of the overflowing element. */
+  reactSource?: ReactSourceInfo;
+  /** Human-readable description of the overflow. */
+  message: string;
+  /** Actionable 1-line fix recommendation. */
+  suggestedFix: string;
+}
+
+/**
+ * Bounding rect snapshot used inside CLS layout shift source records.
+ */
+export interface ClsRectSnapshot {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Individual shifted DOM node recorded in a `layout-shift` entry.
+ */
+export interface ClsSourceInfo {
+  /** Selector of the element that shifted. */
+  selector: string;
+  /** Element rect before the layout shift. */
+  previousRect: ClsRectSnapshot;
+  /** Element rect after the layout shift. */
+  currentRect: ClsRectSnapshot;
+  /** Horizontal shift delta in pixels (`currentRect.x - previousRect.x`). */
+  dx: number;
+  /** Vertical shift delta in pixels (`currentRect.y - previousRect.y`). */
+  dy: number;
+  /** Optional React source of the shifted element. */
+  reactSource?: ReactSourceInfo;
+}
+
+/**
+ * Detected Cumulative Layout Shift (`layout-shift`) entry without recent user input.
+ */
+export interface ClsIssue {
+  type: 'cls';
+  /** Shift impact score reported by the browser PerformanceObserver. */
+  value: number;
+  /** High-resolution timestamp (`entry.startTime`) in milliseconds. */
+  startTime: number;
+  /** Always `false` for reported shifts (recent-input shifts are filtered out). */
+  hadRecentInput: boolean;
+  /** Elements involved in this shift along with displacement vectors. */
+  sources: ClsSourceInfo[];
+  /** Human-readable summary of the layout shift. */
+  message: string;
+  /** Actionable 1-line fix recommendation. */
+  suggestedFix: string;
+}
+
+/**
+ * Complete layout diagnostic report produced by `scanLayout` or `auditPageLayout`.
+ */
+export interface LayoutReport {
+  /** Current page URL (or `'ssr'` when evaluated outside a browser). */
+  url: string;
+  /** Epoch timestamp in milliseconds when the scan ran. */
+  timestamp: number;
+  /** Layout viewport dimensions at scan time. */
+  viewport: {
+    width: number;
+    height: number;
+  };
+  /** Sum of non-input CLS scores observed. */
+  clsTotal: number;
+  /** Recorded CLS layout shift entries. */
+  cls: ClsIssue[];
+  /** Detected horizontal overflow elements. */
+  overflow: OverflowIssue[];
+  /** Detected broken `position: sticky` elements. */
+  sticky: StickyIssue[];
+  /** Detected trapped high `z-index` elements. */
+  stacking: StackingIssue[];
+  /** Total count across all detected issue arrays (`overflow + sticky + stacking + cls`). */
+  totalIssues: number;
+}
+
+/**
+ * Configuration options for `scanLayout` and `startLayoutScan`.
+ */
+export interface LayoutScanOptions {
+  /** Root element or document to scan. Defaults to `document`. */
+  root?: Element | Document;
+  /** Horizontal pixel tolerance before flagging overflow. Defaults to `1`. */
+  overflowTolerance?: number;
+  /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `10`. */
+  minZIndexThreshold?: number;
+  /** Maximum DOM traversal depth. Defaults to `50`. */
+  maxDepth?: number;
+  /** Whether `startLayoutScan` mounts the Shadow DOM diagnostic HUD. Defaults to `true`. */
+  overlay?: boolean;
+  /** Whether `startLayoutScan` observes CLS layout shifts via `PerformanceObserver`. Defaults to `true`. */
+  trackCls?: boolean;
+  /** Callback invoked whenever a scan or rescan completes. */
+  onReport?: (report: LayoutReport) => void;
+  /** Callback invoked whenever a new non-input CLS shift occurs. */
+  onClsShift?: (shift: ClsIssue, report: LayoutReport) => void;
+}
+
+/**
+ * Configuration options for Playwright/Puppeteer page layout audits.
+ */
+export interface PlaywrightAuditOptions {
+  /** Horizontal pixel tolerance before flagging overflow. Defaults to `1`. */
+  overflowTolerance?: number;
+  /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `10`. */
+  minZIndexThreshold?: number;
+  /** Maximum DOM traversal depth. Defaults to `50`. */
+  maxDepth?: number;
+  /** Maximum allowed CLS total before `expectNoLayoutBugs` fails. Defaults to `0.1`. */
+  maxCls?: number;
+  /** Wait duration in milliseconds to observe additional CLS shifts inside the page. Defaults to `0`. */
+  waitForClsMs?: number;
+  /** Categories that cause `expectNoLayoutBugs` to throw. All default to `true`. */
+  failOn?: {
+    overflow?: boolean;
+    sticky?: boolean;
+    stacking?: boolean;
+    cls?: boolean;
+  };
+}
+
+/**
+ * Minimal structural interface compatible with Playwright and Puppeteer `Page` instances.
+ */
+export interface PageLike {
+  /** Executes a function inside the browser page context. */
+  evaluate<R, Arg = unknown>(
+    pageFunction: (arg: Arg) => R | Promise<R>,
+    arg?: Arg,
+  ): Promise<R>;
+  /** Optional helper returning the current page URL. */
+  url?: () => string;
+}
