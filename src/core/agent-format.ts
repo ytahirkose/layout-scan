@@ -38,8 +38,12 @@ export function formatForAgent(report: LayoutReport): string {
   if (report.overflow.length > 0) {
     lines.push('', '## OVERFLOW');
     for (const item of report.overflow) {
+      const bounds =
+        item.direction === 'left'
+          ? `rect.left=${item.rect.left} < 0`
+          : `rect.right=${item.rect.right} > ${item.viewportWidth}`;
       lines.push(
-        `- ${item.selector} | +${item.overflowPx}px (${item.direction}, rect.right=${item.rect.right} > ${item.viewportWidth})${formatReactTag(item.reactSource)}`,
+        `- ${item.selector} | +${item.overflowPx}px (${item.direction}, ${bounds})${formatReactTag(item.reactSource)}`,
         `  fix: ${item.suggestedFix}`,
       );
     }
@@ -61,8 +65,9 @@ export function formatForAgent(report: LayoutReport): string {
   if (report.stacking.length > 0) {
     lines.push('', '## TRAPPED Z-INDEX');
     for (const item of report.stacking) {
+      const severityPrefix = item.severity === 'high' ? '[HIGH] ' : '';
       lines.push(
-        `- ${item.selector} (z-index: ${item.zIndex})${formatReactTag(item.reactSource)} | trapped by ${item.trappedBySelector} (${item.trappedByProperty}: ${item.trappedByValue}, z-index: ${item.trappedByZIndex})${formatReactTag(item.trappedByReactSource)}`,
+        `- ${severityPrefix}${item.selector} (z-index: ${item.zIndex})${formatReactTag(item.reactSource)} | trapped by ${item.trappedBySelector} (${item.trappedByProperty}: ${item.trappedByValue}, z-index: ${item.trappedByZIndex})${formatReactTag(item.trappedByReactSource)}`,
         `  fix: ${item.suggestedFix}`,
       );
     }

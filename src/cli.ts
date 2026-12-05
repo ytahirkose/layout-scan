@@ -1,14 +1,100 @@
-const VERSION = '0.1.0';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { formatForAgent } from './core/agent-format';
+import {
+  evaluatePageWithPageLike,
+  getBrowserAuditExpression,
+  type PageAuditInput,
+} from './core/page-audit';
+import { LAYOUT_SCAN_VERSION } from './core/version';
+import type { LayoutReport, PageLike } from './types';
 
-const HELP_TEXT = `layout-scan v${VERSION} — CSS Geometry X-Ray for Humans & AI Agents
+export interface ViewportSpec {
+  name: 'mobile' | 'desktop';
+  width: number;
+  height: number;
+}
+
+export interface AuditUrlOptions {
+  url: string;
+  viewports?: ViewportSpec[];
+  maxCls?: number;
+  waitForClsMs?: number;
+  overflowTolerance?: number;
+  minZIndexThreshold?: number;
+  maxDepth?: number;
+}
+
+export interface AuditUrlResult {
+  url: string;
+  passed: boolean;
+  maxCls: number;
+  reports: LayoutReport[];
+}
+
+export interface CliResult {
+  exitCode: number;
+  output: string;
+}
+
+export interface CliRuntimeDeps {
+  auditUrl?: (options: AuditUrlOptions) => Promise<AuditUrlResult>;
+}
+
+export interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface JsonRpcResponse {
+  jsonrpc: '2.0';
+  id: string | number | null;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+    data?: unknown;
+  };
+}
+
+export interface McpServerDeps {
+  auditUrl?: (options: AuditUrlOptions) => Promise<AuditUrlResult>;
+}
+
+const MOBILE_VIEWPORT: ViewportSpec = { name: 'mobile', width: 375, height: 812 };
+const DESKTOP_VIEWPORT: ViewportSpec = { name: 'desktop', width: 1280, height: 800 };
+
+const SUPPORTED_MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+
+const HELP_TEXT = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
 
 Usage:
+  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--json]
+  npx layout-scan mcp
   npx layout-scan [options]
 
-Options:
+Commands:
+  check <url>      Audit a live URL via Playwright or local Chrome/Edge CDP (exits 1 on layout bugs)
+  mcp              Start zero-dependency stdio JSON-RPC 2.0 MCP server (tools: audit_url, get_ci_guard)
+
+Check Options:
+  --mobile         Audit mobile viewport (375x812)
+  --desktop        Audit desktop viewport (1280x800)
+  --max-cls <n>    Maximum allowed CLS session score (default: 0.1)
+  --wait-cls <ms>  Wait duration after load to observe CLS shifts (default: 250)
+  --json           Emit machine-readable JSON output
+
+Snippet / Setup Options:
   --snippet        Print 1-line browser / React setup snippet
   --ci             Print Playwright CI layout guard snippet (expectNoLayoutBugs)
   --agent-prompt   Print system prompt instructions for AI coding agents
+  --bookmarklet    Print single-line browser bookmarklet URL
   -v, --version    Show version number
   -h, --help       Show this help message
 `;
@@ -21,45 +107,613 @@ if (process.env.NODE_ENV === 'development') {
 }
 `;
 
-const CI_TEXT = `// playwright.spec.ts — fail CI automatically on CSS layout bugs:
+function buildCiSnippet(targetUrl = 'http://localhost:3000', maxCls = 0.1): string {
+  return `// playwright.spec.ts — fail CI automatically on CSS layout bugs:
 import { test } from '@playwright/test';
 import { expectNoLayoutBugs } from 'layout-scan/playwright';
 
 test('mobile & desktop pages have zero layout bugs', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto('http://localhost:3000', { waitUntil: 'networkidle' });
+  await page.goto('${targetUrl}', { waitUntil: 'networkidle' });
 
   await expectNoLayoutBugs(page, {
-    maxCls: 0.1,
+    maxCls: ${maxCls},
     failOn: { overflow: true, sticky: true, stacking: true, cls: true },
   });
 });
 `;
+}
 
 const AGENT_PROMPT_TEXT = `# layout-scan Agent Instructions
 When diagnosing z-index traps, broken position: sticky, horizontal overflow, or CLS:
 1. NEVER guess fixes like adding \`z-[99999]\` or \`overflow-x: hidden\` on \`body\`.
-2. Run \`expectNoLayoutBugs(page)\` from \`layout-scan/playwright\` or \`scanLayout()\` + \`formatForAgent(report)\` from \`layout-scan\`.
+2. Run \`npx layout-scan check <url>\`, \`expectNoLayoutBugs(page)\` from \`layout-scan/playwright\`, or \`scanLayout()\` + \`formatForAgent(report)\`.
 3. Read the exact root cause (e.g. ancestor \`transform\`/\`backdrop-filter\`/\`isolation\` creating a stacking context, ancestor \`overflow: hidden\` blocking \`sticky\`, or unclipped overflowing element) and apply the minimal root-cause CSS fix.
+4. For broken \`sticky\`, prefer \`overflow: clip\` instead of \`overflow: hidden\`.
 `;
 
 /**
- * Resolves CLI stdout text for the given argv flags (exported for testing).
+ * Generates a single-line `javascript:` bookmarklet that toggles the `layout-scan` HUD in any page.
  */
-export function runCli(argv: string[]): { exitCode: number; output: string } {
+export function buildBookmarklet(): string {
+  const code = `(()=>{if(window.__layoutScanStop){window.__layoutScanStop();window.__layoutScanStop=null;return;}import('https://esm.sh/layout-scan@${LAYOUT_SCAN_VERSION}').then((m)=>{window.__layoutScanStop=m.startLayoutScan();}).catch((e)=>console.error('[layout-scan]',e));})();`;
+  return `javascript:${code}`;
+}
+
+function normalizeCheckUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  const candidate =
+    /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) || trimmed.startsWith('file://')
+      ? trimmed
+      : /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(trimmed)
+        ? `http://${trimmed}`
+        : trimmed;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error(`Invalid URL "${rawUrl}". Provide a full http:// or https:// URL.`);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
+    throw new Error(`Unsupported URL protocol "${parsed.protocol}". Use http://, https://, or file://.`);
+  }
+
+  return parsed.href;
+}
+
+function doesReportFail(report: LayoutReport, maxCls: number): boolean {
+  const clsFailed = maxCls === 0 ? report.clsTotal > 0 : report.clsTotal > maxCls;
+  return (
+    report.overflow.length > 0 ||
+    report.sticky.length > 0 ||
+    report.stacking.length > 0 ||
+    clsFailed
+  );
+}
+
+interface PlaywrightModuleLike {
+  chromium?: {
+    launch?: (opts?: Record<string, unknown>) => Promise<{
+      newPage: (opts?: Record<string, unknown>) => Promise<
+        PageLike & {
+          goto: (url: string, opts?: Record<string, unknown>) => Promise<unknown>;
+          setViewportSize?: (size: { width: number; height: number }) => Promise<void>;
+          close: () => Promise<void>;
+        }
+      >;
+      close: () => Promise<void>;
+    }>;
+  };
+}
+
+async function tryLoadPlaywright(): Promise<PlaywrightModuleLike | null> {
+  for (const pkgName of ['playwright', 'playwright-core']) {
+    try {
+      const cwdRequire = createRequire(path.join(process.cwd(), 'package.json'));
+      const resolved = cwdRequire.resolve(pkgName);
+      const mod = (await import(pathToFileURL(resolved).href)) as {
+        default?: PlaywrightModuleLike;
+      } & PlaywrightModuleLike;
+      const pw = mod.default ?? mod;
+      if (pw?.chromium?.launch) return pw;
+    } catch {
+      // Fallback to direct module resolution
+    }
+
+    try {
+      const mod = (await import(pkgName)) as {
+        default?: PlaywrightModuleLike;
+      } & PlaywrightModuleLike;
+      const pw = mod.default ?? mod;
+      if (pw?.chromium?.launch) return pw;
+    } catch {
+      // Try next package
+    }
+  }
+  return null;
+}
+
+function findBrowserExecutable(): string | null {
+  const envPath =
+    process.env.LAYOUT_SCAN_BROWSER_PATH || process.env.CHROME_PATH || '';
+  if (envPath && fs.existsSync(envPath)) {
+    return envPath;
+  }
+
+  const candidates: string[] = [];
+  if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+      '/Applications/Arc.app/Contents/MacOS/Arc',
+    );
+  } else if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA ?? '';
+    const progFiles = process.env['ProgramFiles'] ?? 'C:\\Program Files';
+    const progFilesX86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
+    candidates.push(
+      path.join(progFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(progFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(progFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(progFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    );
+  } else {
+    candidates.push(
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/snap/bin/chromium',
+      '/usr/bin/microsoft-edge',
+    );
+  }
+
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const binNames =
+    process.platform === 'win32'
+      ? ['chrome.exe', 'msedge.exe']
+      : [
+          'google-chrome',
+          'google-chrome-stable',
+          'chromium',
+          'chromium-browser',
+          'microsoft-edge',
+        ];
+  for (const dir of pathDirs) {
+    for (const bin of binNames) {
+      const full = path.join(dir, bin);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+
+  return null;
+}
+
+interface CdpTargetInfo {
+  id: string;
+  webSocketDebuggerUrl: string;
+}
+
+async function createCdpTarget(port: number): Promise<CdpTargetInfo> {
+  const endpoint = `http://127.0.0.1:${port}/json/new?about:blank`;
+  let res = await fetch(endpoint, { method: 'PUT' });
+  if (!res.ok) {
+    res = await fetch(endpoint, { method: 'GET' });
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to open CDP page target (HTTP ${res.status}).`);
+  }
+  const json = (await res.json()) as Partial<CdpTargetInfo>;
+  if (!json.id || !json.webSocketDebuggerUrl) {
+    throw new Error('CDP target response did not include webSocketDebuggerUrl.');
+  }
+  return { id: json.id, webSocketDebuggerUrl: json.webSocketDebuggerUrl };
+}
+
+class SimpleCdpClient {
+  private readonly ws: WebSocket;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    { resolve: (val: unknown) => void; reject: (err: Error) => void }
+  >();
+  private readonly eventListeners = new Map<string, Set<(params: unknown) => void>>();
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(String(event.data)) as {
+          id?: number;
+          method?: string;
+          params?: unknown;
+          result?: unknown;
+          error?: { message?: string };
+        };
+        if (typeof msg.id === 'number') {
+          const entry = this.pending.get(msg.id);
+          if (entry) {
+            this.pending.delete(msg.id);
+            if (msg.error) {
+              entry.reject(new Error(msg.error.message || 'CDP command error'));
+            } else {
+              entry.resolve(msg.result);
+            }
+          }
+        } else if (msg.method) {
+          const listeners = this.eventListeners.get(msg.method);
+          if (listeners) {
+            for (const fn of listeners) fn(msg.params);
+          }
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    });
+  }
+
+  static connect(wsUrl: string): Promise<SimpleCdpClient> {
+    const WsCtor = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
+    if (typeof WsCtor !== 'function') {
+      return Promise.reject(
+        new Error(
+          'Native WebSocket is unavailable in this Node runtime. Upgrade to Node >= 22 or install `playwright` / `playwright-core`.',
+        ),
+      );
+    }
+
+    return new Promise((resolve, reject) => {
+      const ws = new WsCtor(wsUrl);
+      const timer = setTimeout(() => {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        reject(new Error('Timed out connecting to Chrome DevTools WebSocket.'));
+      }, 10_000);
+
+      ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolve(new SimpleCdpClient(ws));
+      });
+      ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        reject(new Error('Failed connecting to Chrome DevTools WebSocket.'));
+      });
+    });
+  }
+
+  send<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP call timed out: ${method}`));
+      }, 30_000);
+
+      this.pending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val as T);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  waitForEvent(method: string, timeoutMs = 20_000): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const set = this.eventListeners.get(method) ?? new Set();
+      this.eventListeners.set(method, set);
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        set.delete(listener);
+        resolve();
+      };
+
+      const listener = () => finish();
+      const timer = setTimeout(finish, timeoutMs);
+      set.add(listener);
+    });
+  }
+
+  close(): void {
+    for (const [, entry] of this.pending) {
+      entry.reject(new Error('CDP connection closed'));
+    }
+    this.pending.clear();
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function auditViaNodeCdp(
+  url: string,
+  viewports: ViewportSpec[],
+  auditInput: PageAuditInput,
+): Promise<LayoutReport[]> {
+  const browserBin = findBrowserExecutable();
+  if (!browserBin) {
+    throw new Error(
+      'No headless browser found. Install Playwright (`npm i -D playwright && npx playwright install chromium`) or Chrome/Chromium/Edge, or set `CHROME_PATH`.',
+    );
+  }
+
+  if (typeof (globalThis as { WebSocket?: unknown }).WebSocket !== 'function') {
+    throw new Error(
+      'Node >= 22 (built-in WebSocket) or `playwright` / `playwright-core` is required for `layout-scan check`.',
+    );
+  }
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-scan-cdp-'));
+  const args = [
+    '--headless=new',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-default-apps',
+    '--disable-sync',
+    '--mute-audio',
+    '--disable-gpu',
+    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    'about:blank',
+  ];
+
+  const child = spawn(browserBin, args, {
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+
+  try {
+    const cdpPort = await new Promise<number>((resolve, reject) => {
+      let stderrBuf = '';
+      const timer = setTimeout(() => {
+        reject(new Error(`Timed out waiting for headless browser (${browserBin}) DevTools port.`));
+      }, 12_000);
+
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderrBuf += chunk.toString('utf8');
+        const match = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (match?.[1]) {
+          clearTimeout(timer);
+          resolve(Number.parseInt(match[1], 10));
+        }
+      });
+
+      child.once('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(
+          new Error(
+            `Headless browser exited early (code ${String(code)}). ${stderrBuf.trim()}`,
+          ),
+        );
+      });
+    });
+
+    const reports: LayoutReport[] = [];
+    const expression = getBrowserAuditExpression(auditInput);
+
+    for (const vp of viewports) {
+      const target = await createCdpTarget(cdpPort);
+      const client = await SimpleCdpClient.connect(target.webSocketDebuggerUrl);
+      try {
+        await client.send('Page.enable');
+        await client.send('Runtime.enable');
+        await client.send('Emulation.setDeviceMetricsOverride', {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 1,
+          mobile: vp.width < 768,
+        });
+
+        const loaded = client.waitForEvent('Page.loadEventFired', 25_000);
+        await client.send('Page.navigate', { url });
+        await loaded;
+
+        const evalRes = await client.send<{
+          result?: { value?: LayoutReport; description?: string };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        }>('Runtime.evaluate', {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+        });
+
+        if (evalRes.exceptionDetails) {
+          throw new Error(
+            evalRes.exceptionDetails.exception?.description ||
+              evalRes.exceptionDetails.text ||
+              'Failed evaluating layout audit in browser.',
+          );
+        }
+
+        if (!evalRes.result?.value) {
+          throw new Error('Browser evaluation returned an empty layout report.');
+        }
+
+        const report = evalRes.result.value;
+        if (!report.url || report.url === 'about:blank') {
+          report.url = url;
+        }
+        reports.push(report);
+      } finally {
+        client.close();
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${target.id}`).catch(
+          () => undefined,
+        );
+      }
+    }
+
+    return reports;
+  } finally {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Audits a URL using user-installed `playwright` / `playwright-core` if available,
+ * falling back cleanly to zero-dependency local Chrome/Chromium/Edge headless via Node CDP.
+ */
+export async function auditUrlWithBrowser(
+  options: AuditUrlOptions,
+): Promise<AuditUrlResult> {
+  const url = normalizeCheckUrl(options.url);
+  const viewports =
+    options.viewports && options.viewports.length > 0
+      ? options.viewports
+      : [MOBILE_VIEWPORT, DESKTOP_VIEWPORT];
+  const maxCls = options.maxCls ?? 0.1;
+  const auditInput: PageAuditInput = {
+    overflowTolerance: options.overflowTolerance ?? 1,
+    minZIndexThreshold: options.minZIndexThreshold ?? 50,
+    maxDepth: options.maxDepth ?? 50,
+    waitForClsMs: options.waitForClsMs ?? 250,
+  };
+
+  let reports: LayoutReport[] | null = null;
+  const pw = await tryLoadPlaywright();
+
+  if (pw?.chromium?.launch) {
+    type LaunchFn = NonNullable<NonNullable<PlaywrightModuleLike['chromium']>['launch']>;
+    let browser: Awaited<ReturnType<LaunchFn>> | null = null;
+    try {
+      browser = await pw.chromium.launch({ headless: true });
+      const pwReports: LayoutReport[] = [];
+      for (const vp of viewports) {
+        const page = await browser.newPage({
+          viewport: { width: vp.width, height: vp.height },
+        });
+        try {
+          await page.setViewportSize?.({ width: vp.width, height: vp.height });
+          await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
+          const report = await evaluatePageWithPageLike(page, auditInput);
+          pwReports.push(report);
+        } finally {
+          await page.close();
+        }
+      }
+      reports = pwReports;
+    } catch {
+      // Fall back to local Chrome/Edge CDP if playwright-core lacked downloaded browsers
+      reports = null;
+    } finally {
+      await browser?.close().catch(() => undefined);
+    }
+  }
+
+  if (!reports) {
+    reports = await auditViaNodeCdp(url, viewports, auditInput);
+  }
+
+  const passed = !reports.some((report) => doesReportFail(report, maxCls));
+  return { url, passed, maxCls, reports };
+}
+
+function parseCheckArgs(argv: string[]):
+  | {
+      ok: true;
+      url: string;
+      viewports: ViewportSpec[];
+      maxCls: number;
+      waitForClsMs: number;
+      json: boolean;
+    }
+  | { ok: false; error: string } {
+  let url: string | undefined;
+  let mobile = false;
+  let desktop = false;
+  let maxCls = 0.1;
+  let waitForClsMs = 250;
+  let json = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg) continue;
+    if (arg === '--mobile') {
+      mobile = true;
+    } else if (arg === '--desktop') {
+      desktop = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--max-cls' || arg.startsWith('--max-cls=')) {
+      const raw = arg.includes('=') ? arg.slice('--max-cls='.length) : argv[++i];
+      const num = Number(raw);
+      if (!raw || !Number.isFinite(num) || num < 0) {
+        return { ok: false, error: `Invalid --max-cls value: ${String(raw ?? '')}` };
+      }
+      maxCls = num;
+    } else if (arg === '--wait-cls' || arg.startsWith('--wait-cls=')) {
+      const raw = arg.includes('=') ? arg.slice('--wait-cls='.length) : argv[++i];
+      const num = Number(raw);
+      if (!raw || !Number.isFinite(num) || num < 0) {
+        return { ok: false, error: `Invalid --wait-cls value: ${String(raw ?? '')}` };
+      }
+      waitForClsMs = num;
+    } else if (arg.startsWith('-')) {
+      return { ok: false, error: `Unknown check option: ${arg}` };
+    } else if (!url) {
+      url = arg;
+    } else {
+      return { ok: false, error: `Unexpected argument: ${arg}` };
+    }
+  }
+
+  if (!url) {
+    return { ok: false, error: 'Missing target URL. Usage: layout-scan check <url>' };
+  }
+
+  const viewports: ViewportSpec[] = [];
+  if (mobile && !desktop) {
+    viewports.push(MOBILE_VIEWPORT);
+  } else if (desktop && !mobile) {
+    viewports.push(DESKTOP_VIEWPORT);
+  } else {
+    viewports.push(MOBILE_VIEWPORT, DESKTOP_VIEWPORT);
+  }
+
+  return { ok: true, url, viewports, maxCls, waitForClsMs, json };
+}
+
+/**
+ * Resolves synchronous CLI flags (`--version`, `--snippet`, `--ci`, `--agent-prompt`, `--bookmarklet`, `--help`).
+ */
+export function runCli(argv: string[]): CliResult {
   const args = new Set(argv);
 
   if (args.has('--version') || args.has('-v')) {
-    return { exitCode: 0, output: `layout-scan v${VERSION}\n` };
+    return { exitCode: 0, output: `layout-scan v${LAYOUT_SCAN_VERSION}\n` };
   }
   if (args.has('--snippet')) {
     return { exitCode: 0, output: SNIPPET_TEXT };
   }
   if (args.has('--ci')) {
-    return { exitCode: 0, output: CI_TEXT };
+    return { exitCode: 0, output: buildCiSnippet() };
   }
   if (args.has('--agent-prompt')) {
     return { exitCode: 0, output: AGENT_PROMPT_TEXT };
+  }
+  if (args.has('--bookmarklet')) {
+    return { exitCode: 0, output: `${buildBookmarklet()}\n` };
   }
   if (args.has('--help') || args.has('-h') || argv.length === 0) {
     return { exitCode: 0, output: HELP_TEXT };
@@ -72,20 +726,371 @@ export function runCli(argv: string[]): { exitCode: number; output: string } {
   };
 }
 
-const isDirectExecution =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  typeof process.argv[1] === 'string' &&
-  (process.argv[1].endsWith('cli.cjs') ||
-    process.argv[1].endsWith('cli.js') ||
-    process.argv[1].endsWith('cli.ts'));
+/**
+ * Executes full CLI commands including `check <url>` (async browser audit) and synchronous flags.
+ */
+export async function runCliAsync(
+  argv: string[],
+  deps: CliRuntimeDeps = {},
+): Promise<CliResult> {
+  if (argv[0] === 'check') {
+    const parsed = parseCheckArgs(argv.slice(1));
+    if (!parsed.ok) {
+      return { exitCode: 1, output: `${parsed.error}\n\n${HELP_TEXT}` };
+    }
 
-if (isDirectExecution) {
-  const result = runCli(process.argv.slice(2));
-  if (result.exitCode === 0) {
-    process.stdout.write(result.output);
+    try {
+      const auditor = deps.auditUrl ?? auditUrlWithBrowser;
+      const result = await auditor({
+        url: parsed.url,
+        viewports: parsed.viewports,
+        maxCls: parsed.maxCls,
+        waitForClsMs: parsed.waitForClsMs,
+      });
+
+      const output = parsed.json
+        ? `${JSON.stringify(
+            result.reports.length === 1 ? result.reports[0] : result,
+            null,
+            2,
+          )}\n`
+        : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
+
+      return { exitCode: result.passed ? 0 : 1, output };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n` };
+    }
+  }
+
+  return runCli(argv);
+}
+
+const MCP_TOOLS = [
+  {
+    name: 'audit_url',
+    description:
+      'Audits a web page URL for CSS layout bugs (trapped z-index stacking contexts, broken position: sticky, horizontal overflow, and Core Web Vitals CLS) at mobile (375x812) and/or desktop (1280x800) viewports, returning exact root causes and minimal CSS fixes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'HTTP, HTTPS, or file URL to audit (e.g. http://localhost:3000).',
+        },
+        viewport: {
+          type: 'string',
+          enum: ['mobile', 'desktop', 'both'],
+          default: 'both',
+          description: 'Viewport preset to audit: mobile (375x812), desktop (1280x800), or both.',
+        },
+        maxCls: {
+          type: 'number',
+          default: 0.1,
+          description: 'Maximum allowed CLS session-window score threshold.',
+        },
+        waitForClsMs: {
+          type: 'number',
+          default: 250,
+          description: 'Milliseconds to wait after load to collect async layout shifts.',
+        },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'get_ci_guard',
+    description:
+      'Generates a ready-to-use Playwright layout regression test (`expectNoLayoutBugs`), React/browser dev HUD setup snippet, or AI agent CSS debugging prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetUrl: {
+          type: 'string',
+          default: 'http://localhost:3000',
+          description: 'Target URL to include in the generated Playwright guard.',
+        },
+        maxCls: {
+          type: 'number',
+          default: 0.1,
+          description: 'Maximum CLS threshold for the Playwright assertion.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['playwright', 'snippet', 'agent-prompt'],
+          default: 'playwright',
+          description: 'Integration template type to generate.',
+        },
+      },
+    },
+  },
+];
+
+/**
+ * Handles a single JSON-RPC 2.0 MCP message (`initialize`, `tools/list`, `tools/call`, `ping`).
+ * Returns `null` for notifications (requests without `id`).
+ */
+export async function handleMcpMessage(
+  request: JsonRpcRequest,
+  deps: McpServerDeps = {},
+): Promise<JsonRpcResponse | null> {
+  const hasId = request.id !== undefined && request.id !== null;
+  if (!hasId) {
+    return null;
+  }
+
+  const id = request.id ?? null;
+  const method = request.method;
+  const params = request.params ?? {};
+
+  if (method === 'initialize') {
+    const requestedVersion =
+      typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+    const protocolVersion = SUPPORTED_MCP_VERSIONS.includes(requestedVersion)
+      ? requestedVersion
+      : '2024-11-05';
+
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion,
+        capabilities: {
+          tools: { listChanged: false },
+        },
+        serverInfo: {
+          name: 'layout-scan',
+          version: LAYOUT_SCAN_VERSION,
+        },
+      },
+    };
+  }
+
+  if (method === 'ping') {
+    return { jsonrpc: '2.0', id, result: {} };
+  }
+
+  if (method === 'tools/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: { tools: MCP_TOOLS },
+    };
+  }
+
+  if (method === 'tools/call') {
+    const toolName = typeof params.name === 'string' ? params.name : '';
+    const args =
+      params.arguments && typeof params.arguments === 'object'
+        ? (params.arguments as Record<string, unknown>)
+        : {};
+
+    if (toolName === 'get_ci_guard') {
+      const mode = typeof args.mode === 'string' ? args.mode : 'playwright';
+      const targetUrl =
+        typeof args.targetUrl === 'string' && args.targetUrl.trim()
+          ? args.targetUrl.trim()
+          : 'http://localhost:3000';
+      const maxCls =
+        typeof args.maxCls === 'number' && Number.isFinite(args.maxCls) && args.maxCls >= 0
+          ? args.maxCls
+          : 0.1;
+
+      const text =
+        mode === 'snippet'
+          ? SNIPPET_TEXT
+          : mode === 'agent-prompt'
+            ? AGENT_PROMPT_TEXT
+            : buildCiSnippet(targetUrl, maxCls);
+
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text }],
+        },
+      };
+    }
+
+    if (toolName === 'audit_url') {
+      const url = typeof args.url === 'string' ? args.url : '';
+      if (!url) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: 'Missing required argument: url' }],
+          },
+        };
+      }
+
+      const viewportPreset =
+        typeof args.viewport === 'string' ? args.viewport : 'both';
+      const viewports: ViewportSpec[] =
+        viewportPreset === 'mobile'
+          ? [MOBILE_VIEWPORT]
+          : viewportPreset === 'desktop'
+            ? [DESKTOP_VIEWPORT]
+            : [MOBILE_VIEWPORT, DESKTOP_VIEWPORT];
+
+      const maxCls =
+        typeof args.maxCls === 'number' && Number.isFinite(args.maxCls) && args.maxCls >= 0
+          ? args.maxCls
+          : 0.1;
+      const waitForClsMs =
+        typeof args.waitForClsMs === 'number' &&
+        Number.isFinite(args.waitForClsMs) &&
+        args.waitForClsMs >= 0
+          ? args.waitForClsMs
+          : 250;
+
+      try {
+        const auditor = deps.auditUrl ?? auditUrlWithBrowser;
+        const result = await auditor({ url, viewports, maxCls, waitForClsMs });
+        const summary = result.reports.map((r) => formatForAgent(r)).join('\n\n');
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: false,
+            content: [
+              {
+                type: 'text',
+                text: `${summary}\n\nStatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`,
+              },
+            ],
+          },
+        };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: `audit_url failed: ${msg}` }],
+          },
+        };
+      }
+    }
+
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code: -32602,
+        message: `Unknown tool: ${toolName}`,
+      },
+    };
+  }
+
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: {
+      code: -32601,
+      message: `Method not found: ${method}`,
+    },
+  };
+}
+
+/**
+ * Starts a newline-delimited JSON-RPC 2.0 MCP server on `inputStream` / `outputStream`.
+ */
+export function startMcpStdioServer(
+  inputStream: NodeJS.ReadableStream = process.stdin,
+  outputStream: NodeJS.WritableStream = process.stdout,
+  deps: McpServerDeps = {},
+): void {
+  let buffer = '';
+  let chain = Promise.resolve();
+
+  const processLine = async (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line) return;
+
+    let msg: JsonRpcRequest;
+    try {
+      msg = JSON.parse(line) as JsonRpcRequest;
+    } catch {
+      const errRes: JsonRpcResponse = {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: 'Parse error' },
+      };
+      outputStream.write(`${JSON.stringify(errRes)}\n`);
+      return;
+    }
+
+    const response = await handleMcpMessage(msg, deps);
+    if (response) {
+      outputStream.write(`${JSON.stringify(response)}\n`);
+    }
+  };
+
+  inputStream.setEncoding?.('utf8');
+  inputStream.on('data', (chunk: string | Buffer) => {
+    buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let newlineIndex = buffer.indexOf('\n');
+    while (newlineIndex !== -1) {
+      const line = buffer.slice(0, newlineIndex);
+      buffer = buffer.slice(newlineIndex + 1);
+      chain = chain.then(() => processLine(line));
+      newlineIndex = buffer.indexOf('\n');
+    }
+  });
+
+  inputStream.on('end', () => {
+    if (buffer.trim()) {
+      const remaining = buffer;
+      buffer = '';
+      chain = chain.then(() => processLine(remaining));
+    }
+  });
+}
+
+/**
+ * Detects direct CLI execution reliably even when invoked via symlinks (`.bin/layout-scan`).
+ */
+export function isDirectCliExecution(
+  argv1: string | undefined = typeof process !== 'undefined' && Array.isArray(process.argv)
+    ? process.argv[1]
+    : undefined,
+  isRequireMain = typeof require !== 'undefined' &&
+    typeof module !== 'undefined' &&
+    require.main === module,
+): boolean {
+  if (isRequireMain) return true;
+  if (typeof argv1 !== 'string' || !argv1) return false;
+  try {
+    const resolved = fs.realpathSync(argv1);
+    return (
+      resolved.endsWith('cli.cjs') ||
+      resolved.endsWith('cli.js') ||
+      resolved.endsWith('cli.ts')
+    );
+  } catch {
+    return (
+      argv1.endsWith('cli.cjs') ||
+      argv1.endsWith('cli.js') ||
+      argv1.endsWith('cli.ts')
+    );
+  }
+}
+
+if (isDirectCliExecution()) {
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'mcp') {
+    startMcpStdioServer();
   } else {
-    process.stderr.write(result.output);
-    process.exitCode = result.exitCode;
+    void runCliAsync(argv).then((result) => {
+      if (result.exitCode === 0) {
+        process.stdout.write(result.output);
+      } else {
+        process.stderr.write(result.output);
+        process.exitCode = result.exitCode;
+      }
+    });
   }
 }

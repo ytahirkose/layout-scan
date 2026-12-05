@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-05
+
+### Added
+- **Live URL CLI Auditor (`layout-scan check <url>`)**: Audits `--mobile` (`375x812`), `--desktop` (`1280x800`), or both via dynamically loaded `playwright` / `playwright-core`, falling back to zero-dependency local Chrome/Chromium/Edge headless over Node CDP (`fetch` + native `WebSocket`), with `--max-cls`, `--wait-cls`, `--json`, and non-zero exit on failures.
+- **Zero-Dependency Stdio MCP Server (`layout-scan mcp`)**: Implements JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) exposing `audit_url` and `get_ci_guard` tools for Claude Code, Cursor, and Codex.
+- **`--bookmarklet` CLI Flag**: Outputs a single-line `javascript:` bookmarklet to toggle the `layout-scan` HUD on any page.
+- **React 19 `_debugStack` Source Extraction**: Parses React 19 `_debugStack?.stack` frames first (skipping React internal frames), falling back to React 18 `_debugSource`.
+- **Single Shared Browser Evaluator (`src/core/page-audit.ts` & `src/core/engine.ts`)**: Eliminates detector duplication between in-browser scans, `layout-scan/playwright`, and CDP `Runtime.evaluate`, with `CSS.escape` support for Tailwind selectors (`md:w-1/2`).
+- **Core Web Vitals Session-Window CLS Scoring (`computeClsScore`)**: Computes max session window CLS (1s gap / 5s max session window) in both `scanLayout` / `startLayoutScan` and `auditPageLayout`.
+- **HUD Enhancements**: `WeakRef<Element>` target locking, passive `scroll` (`capture: true`) + `rAF` highlight repositioning, SVG `<marker>` arrowheads + dashed ghost `previousRect` outlines + `dx`/`dy` badges for CLS, Z-Index Inspect live hover crosshair preview + `Escape` cancel + dual-highlight SVG connector (purple target -> amber trap), `Alt+Shift+L` minimize-to-pill toggle, and `document.execCommand('copy')` fallback.
+- **Ecosystem Assets**: Added `registry/layout-scan-dev.json` (shadcn v4 registry block), `demo/index.html` ("CSS Nightmare Playground"), `llms-full.txt`, and expanded `llms.txt` + `README.md`.
+- **Build & Packaging**: Normalized `package.json` `bin` (`"dist/cli.cjs"`), added `"./llms.txt"` and `"./package.json"` exports, injected `__LAYOUT_SCAN_VERSION__` via `tsup` `define`, and enabled `sourcemap: true`.
+
+### Fixed
+- **Real Chromium CLS in Playwright (`src/core/page-audit.ts`)**: Replaced `performance.getEntriesByType('layout-shift')` (which returns `[]` in real Chrome) with an async `PerformanceObserver({ type: 'layout-shift', buffered: true })` promise awaiting double `requestAnimationFrame` + `waitForClsMs` + `takeRecords()`.
+- **CLI Symlink Execution (`src/cli.ts`)**: Fixed `isDirectCliExecution` using `require.main === module` and `fs.realpathSync(process.argv[1])` so `npx layout-scan` / `.bin/layout-scan` symlinks execute properly.
+- **Broken `position: sticky` False Positives**: Removed `'clip'` from `BLOCKING_OVERFLOW_VALUES`, stopped falsely flagging intentional `overflow: auto|scroll` containers that actually scroll along the sticky axis, checked `hidden` before coerced `auto`, and made `no-scroll-room` sticky-axis aware (`left`/`right` vs `top`/`bottom`).
+- **Stacking-Context False Positives**: Exempted CSS Top-Layer elements (`:modal`, `:popover-open`), exempted `#__next` / `#root` / `#app` / `[data-radix-portal]` / `[data-overlay-container]` when only `isolation: isolate` is set, raised default `minZIndexThreshold` from `10` to `50`, and always report `position: fixed` captured by `transform`/`filter`/`backdrop-filter`/`perspective`/`contain`/`will-change` as `severity: 'high'`.
+- **Overflow False Positives & Spam**: Accounted for `window.scrollX` when checking left/right overflow, checked `<html>` (`document.documentElement`) for `overflow-x: hidden|clip`, and deduplicated ancestor/descendant overflow spam.
+- **Single-Pass `scanLayout` Performance**: Reuses per-scan `WeakMap` style/rect caches and rAF-throttles live CLS updates.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

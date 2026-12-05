@@ -6,7 +6,8 @@ import {
   isIgnoredElement,
   isVisibleElement,
 } from './core/dom';
-import { observeLayoutShifts } from './detectors/cls';
+import { layoutEngine } from './core/engine';
+import { computeClsScore, observeLayoutShifts } from './detectors/cls';
 import { findOverflowElements } from './detectors/overflow';
 import {
   diagnoseStackingContext,
@@ -19,60 +20,16 @@ import type { ClsIssue, LayoutReport, LayoutScanOptions } from './types';
 
 let activeCleanup: (() => void) | null = null;
 
-function createEmptyReport(): LayoutReport {
-  return {
-    url: 'ssr',
-    timestamp: Date.now(),
-    viewport: { width: 0, height: 0 },
-    clsTotal: 0,
-    cls: [],
-    overflow: [],
-    sticky: [],
-    stacking: [],
-    totalIssues: 0,
-  };
-}
-
 function buildReport(
   options: LayoutScanOptions,
   clsHistory: ClsIssue[],
 ): LayoutReport {
-  if (!isBrowser()) {
-    return createEmptyReport();
-  }
-
-  const root = options.root ?? document;
-  const overflowTolerance = options.overflowTolerance ?? 1;
-  const minZIndexThreshold = options.minZIndexThreshold ?? 10;
-  const maxDepth = options.maxDepth ?? 50;
-
-  const overflow = findOverflowElements(root, overflowTolerance, maxDepth);
-  const sticky = findBrokenSticky(root, maxDepth);
-  const stacking = findTrappedZIndexElements(root, maxDepth, minZIndexThreshold);
-
-  const clsTotal = Number(
-    clsHistory.reduce((sum, entry) => sum + entry.value, 0).toFixed(4),
-  );
-
-  const width = document.documentElement?.clientWidth || window.innerWidth || 0;
-  const height = document.documentElement?.clientHeight || window.innerHeight || 0;
-
-  return {
-    url: window.location?.href ?? 'about:blank',
-    timestamp: Date.now(),
-    viewport: { width, height },
-    clsTotal,
-    cls: [...clsHistory],
-    overflow,
-    sticky,
-    stacking,
-    totalIssues:
-      overflow.length + sticky.length + stacking.length + clsHistory.length,
-  };
+  return layoutEngine.scanLayoutSync(options, clsHistory, true);
 }
 
 /**
- * Performs a synchronous single-pass layout audit in the browser (SSR-safe).
+ * Performs a synchronous single-pass layout audit in the browser (SSR-safe),
+ * reusing per-scan `WeakMap` style/rect caches.
  */
 export function scanLayout(options: LayoutScanOptions = {}): LayoutReport {
   const report = buildReport(options, []);
@@ -82,7 +39,8 @@ export function scanLayout(options: LayoutScanOptions = {}): LayoutReport {
 
 /**
  * Starts continuous layout scanning in the browser: mounts the isolated Shadow DOM HUD,
- * observes CLS shifts via `PerformanceObserver`, rescans on resize, and returns a cleanup function.
+ * observes CLS shifts via `PerformanceObserver` (rAF-throttled), rescans on resize,
+ * and returns a cleanup function.
  */
 export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
   if (!isBrowser()) {
@@ -92,36 +50,65 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
   stopLayoutScan();
 
   const clsHistory: ClsIssue[] = [];
+  const pendingClsShifts: ClsIssue[] = [];
+  let clsRafId: number | null = null;
+  let clsFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
   let report = buildReport(options, clsHistory);
   options.onReport?.(report);
 
-  let hud = options.overlay === false
-    ? null
-    : mountHud(report, {
-        onRescan: () => {
-          report = buildReport(options, clsHistory);
-          options.onReport?.(report);
-          return report;
-        },
-        onClose: () => {
-          stopLayoutScan();
-        },
-      });
+  let hud =
+    options.overlay === false
+      ? null
+      : mountHud(report, {
+          onRescan: () => {
+            report = buildReport(options, clsHistory);
+            options.onReport?.(report);
+            return report;
+          },
+          onClose: () => {
+            stopLayoutScan();
+          },
+        });
 
   const refresh = () => {
+    if (disposed) return;
     report = buildReport(options, clsHistory);
     hud?.update(report);
     options.onReport?.(report);
   };
 
-  const stopCls = options.trackCls === false
-    ? () => {}
-    : observeLayoutShifts((shift) => {
-        clsHistory.push(shift);
-        report = buildReport(options, clsHistory);
-        hud?.update(report);
-        options.onClsShift?.(shift, report);
-      });
+  const flushClsBatch = () => {
+    clsRafId = null;
+    clsFallbackTimer = null;
+    if (disposed || pendingClsShifts.length === 0) return;
+    const batch = pendingClsShifts.splice(0, pendingClsShifts.length);
+    report = buildReport(options, clsHistory);
+    hud?.update(report);
+    options.onReport?.(report);
+    for (const shift of batch) {
+      options.onClsShift?.(shift, report);
+    }
+  };
+
+  const scheduleClsRefresh = () => {
+    if (clsRafId !== null || clsFallbackTimer !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      clsRafId = requestAnimationFrame(flushClsBatch);
+    } else {
+      clsFallbackTimer = setTimeout(flushClsBatch, 16);
+    }
+  };
+
+  const stopCls =
+    options.trackCls === false
+      ? () => {}
+      : observeLayoutShifts((shift) => {
+          clsHistory.push(shift);
+          pendingClsShifts.push(shift);
+          scheduleClsRefresh();
+        });
 
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   const onResize = () => {
@@ -132,8 +119,18 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
   window.addEventListener('resize', onResize);
 
   const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
     window.removeEventListener('resize', onResize);
     if (resizeTimer) clearTimeout(resizeTimer);
+    if (clsRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(clsRafId);
+      clsRafId = null;
+    }
+    if (clsFallbackTimer !== null) {
+      clearTimeout(clsFallbackTimer);
+      clsFallbackTimer = null;
+    }
     stopCls();
     hud?.destroy();
     hud = null;
@@ -158,6 +155,7 @@ export function stopLayoutScan(): void {
 }
 
 export {
+  computeClsScore,
   diagnoseStackingContext,
   extractReactSource,
   findBrokenSticky,

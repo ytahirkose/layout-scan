@@ -1,4 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'tsup';
+
+const pkg = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+) as { version: string };
+
+const define = {
+  __LAYOUT_SCAN_VERSION__: JSON.stringify(pkg.version),
+};
 
 export default defineConfig([
   {
@@ -9,9 +18,11 @@ export default defineConfig([
     format: ['esm', 'cjs'],
     dts: true,
     clean: true,
+    sourcemap: true,
     treeshake: true,
     splitting: false,
     target: 'es2022',
+    define,
   },
   {
     entry: {
@@ -20,10 +31,12 @@ export default defineConfig([
     format: ['cjs'],
     dts: false,
     clean: false,
+    sourcemap: true,
     treeshake: true,
     splitting: false,
     target: 'node18',
     platform: 'node',
+    define,
     banner: {
       js: '#!/usr/bin/env node',
     },

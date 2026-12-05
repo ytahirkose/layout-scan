@@ -1,6 +1,7 @@
 import { formatForAgent } from '../core/agent-format';
 import { isBrowser, isIgnoredElement } from '../core/dom';
-import { diagnoseStackingContext } from '../detectors/stacking';
+import { LAYOUT_SCAN_VERSION } from '../core/version';
+import { diagnoseStackingContextDetailed } from '../detectors/stacking';
 import type { LayoutReport, StackingDiagnosis } from '../types';
 
 export interface HudController {
@@ -15,17 +16,23 @@ export interface HudOptions {
   onClose?: () => void;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 const HUD_STYLES = `
 :host {
   all: initial;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
-.ls-highlights {
+.ls-highlights,
+.ls-hover-layer {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 2147483645;
   overflow: hidden;
+}
+.ls-hover-layer {
+  z-index: 2147483646;
 }
 .ls-box {
   position: fixed;
@@ -45,6 +52,36 @@ const HUD_STYLES = `
   border: 2px solid #a855f7;
   background: rgba(168, 85, 247, 0.08);
 }
+.ls-box-inspect-target {
+  border: 2px solid #a855f7;
+  background: rgba(168, 85, 247, 0.14);
+  box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.45);
+}
+.ls-box-inspect-trap {
+  border: 2px dashed #f59e0b;
+  background: rgba(245, 158, 11, 0.1);
+}
+.ls-hover-box {
+  position: fixed;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px dashed #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+  border-radius: 3px;
+}
+.ls-hover-label {
+  position: fixed;
+  pointer-events: none;
+  background: rgba(15, 23, 42, 0.94);
+  color: #e0f2fe;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+  z-index: 2147483646;
+}
 .ls-tag {
   position: absolute;
   top: -18px;
@@ -60,6 +97,8 @@ const HUD_STYLES = `
 .ls-tag-overflow { background: #dc2626; }
 .ls-tag-sticky { background: #d97706; }
 .ls-tag-stacking { background: #9333ea; }
+.ls-tag-inspect-target { background: #9333ea; }
+.ls-tag-inspect-trap { background: #d97706; }
 .ls-cls-svg {
   position: fixed;
   inset: 0;
@@ -67,12 +106,25 @@ const HUD_STYLES = `
   height: 100vh;
   pointer-events: none;
 }
+.ls-cls-badge {
+  position: fixed;
+  pointer-events: none;
+  background: rgba(14, 116, 144, 0.95);
+  color: #ecfeff;
+  border: 1px solid #38bdf8;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .ls-panel {
   position: fixed;
   right: 16px;
   bottom: 16px;
   z-index: 2147483647;
-  width: 340px;
+  width: 348px;
   max-width: calc(100vw - 32px);
   background: rgba(15, 23, 42, 0.96);
   color: #f8fafc;
@@ -84,11 +136,43 @@ const HUD_STYLES = `
   line-height: 1.4;
   pointer-events: auto;
 }
+.ls-panel-pill {
+  width: auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+}
+.ls-pill-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 0;
+}
+.ls-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.ls-dot-ok { background: #4ade80; }
+.ls-dot-danger { background: #f87171; }
 .ls-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
+}
+.ls-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .ls-title {
   font-weight: 700;
@@ -151,20 +235,33 @@ const HUD_STYLES = `
 .ls-inspect-card {
   margin-top: 8px;
   padding: 8px;
-  background: rgba(2, 6, 23, 0.75);
-  border: 1px solid rgba(168, 85, 247, 0.4);
+  background: rgba(2, 6, 23, 0.78);
+  border: 1px solid rgba(168, 85, 247, 0.45);
   border-radius: 6px;
   font-size: 11px;
   word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
 }
 .ls-inspect-card strong { color: #e879f9; }
-.ls-close {
+.ls-chain-note {
+  margin-top: 4px;
+  color: #cbd5e1;
+  font-size: 10px;
+}
+.ls-icon-btn {
   background: transparent;
   border: none;
   color: #94a3b8;
   cursor: pointer;
   font-size: 14px;
-  padding: 0 4px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.ls-icon-btn:hover {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.16);
 }
 `;
 
@@ -176,22 +273,78 @@ function safeQuerySelector(selector: string): Element | null {
   }
 }
 
-async function copyText(text: string): Promise<boolean> {
+function resolveIssueElement(
+  ref: WeakRef<Element> | undefined,
+  selector: string,
+): Element | null {
+  const derefed = ref?.deref();
+  if (derefed && derefed.isConnected) {
+    return derefed;
+  }
+  return safeQuerySelector(selector);
+}
+
+/**
+ * Copies diagnostic text using `navigator.clipboard.writeText` with an offscreen
+ * `<textarea>` + `document.execCommand('copy')` fallback for HTTP/localhost contexts.
+ */
+export async function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // Fallback below
+      // Fall through to execCommand fallback
     }
   }
+
+  if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('data-layout-scan-ignore', 'true');
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '0';
+    textarea.style.opacity = '0';
+    const target = document.body || document.documentElement;
+    target.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      textarea.remove();
+    }
+  }
+
   return false;
+}
+
+function createArrowMarker(id: string, color: string): SVGMarkerElement {
+  const marker = document.createElementNS(SVG_NS, 'marker');
+  marker.setAttribute('id', id);
+  marker.setAttribute('markerWidth', '8');
+  marker.setAttribute('markerHeight', '8');
+  marker.setAttribute('refX', '6');
+  marker.setAttribute('refY', '3');
+  marker.setAttribute('orient', 'auto');
+  marker.setAttribute('markerUnits', 'strokeWidth');
+
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'M0,0 L0,6 L7,3 z');
+  path.setAttribute('fill', color);
+  marker.appendChild(path);
+  return marker;
 }
 
 /**
  * Mounts an isolated Shadow DOM diagnostic HUD (`data-layout-scan-ignore="true"`)
- * with live issue badges, highlight overlays, click-to-inspect `z-index` traps,
- * and 1-click Copy Root Cause for AI agents.
+ * with live issue badges, WeakRef-locked scroll-synced highlights, CLS vector arrows,
+ * Z-Index Inspect hover preview + dual-highlight connector, minimize-to-pill (`Alt+Shift+L`),
+ * and 1-click Copy for Agent.
  */
 export function mountHud(
   initialReport: LayoutReport,
@@ -215,20 +368,40 @@ export function mountHud(
   const highlightsLayer = document.createElement('div');
   highlightsLayer.className = 'ls-highlights';
 
+  const hoverLayer = document.createElement('div');
+  hoverLayer.className = 'ls-hover-layer';
+
   const panel = document.createElement('div');
   panel.className = 'ls-panel';
+
+  // Full panel content wrapper
+  const fullBody = document.createElement('div');
 
   const header = document.createElement('div');
   header.className = 'ls-header';
   const title = document.createElement('span');
   title.className = 'ls-title';
-  title.textContent = 'layout-scan';
+  title.textContent = `layout-scan v${LAYOUT_SCAN_VERSION}`;
+
+  const controls = document.createElement('div');
+  controls.className = 'ls-header-controls';
+
+  const minimizeBtn = document.createElement('button');
+  minimizeBtn.className = 'ls-icon-btn ls-minimize';
+  minimizeBtn.type = 'button';
+  minimizeBtn.title = 'Minimize HUD (Alt+Shift+L)';
+  minimizeBtn.setAttribute('aria-label', 'Minimize layout-scan HUD');
+  minimizeBtn.textContent = '–';
+
   const closeBtn = document.createElement('button');
-  closeBtn.className = 'ls-close';
+  closeBtn.className = 'ls-icon-btn ls-close';
   closeBtn.type = 'button';
   closeBtn.title = 'Close layout-scan HUD';
+  closeBtn.setAttribute('aria-label', 'Close layout-scan HUD');
   closeBtn.textContent = '×';
-  header.append(title, closeBtn);
+
+  controls.append(minimizeBtn, closeBtn);
+  header.append(title, controls);
 
   const badges = document.createElement('div');
   badges.className = 'ls-badges';
@@ -275,67 +448,215 @@ export function mountHud(
   inspectCard.className = 'ls-inspect-card';
   inspectCard.hidden = true;
 
-  panel.append(header, badges, actions, inspectCard);
-  shadow.append(styleEl, highlightsLayer, panel);
+  fullBody.append(header, badges, actions, inspectCard);
+
+  // Minimized pill view
+  const pillBtn = document.createElement('button');
+  pillBtn.className = 'ls-pill-btn';
+  pillBtn.type = 'button';
+  pillBtn.title = 'Expand layout-scan HUD (Alt+Shift+L)';
+  pillBtn.hidden = true;
+
+  const pillDot = document.createElement('span');
+  pillDot.className = 'ls-dot ls-dot-ok';
+  const pillLabel = document.createElement('span');
+  pillLabel.textContent = `layout-scan v${LAYOUT_SCAN_VERSION}`;
+  pillBtn.append(pillDot, pillLabel);
+
+  panel.append(fullBody, pillBtn);
+  shadow.append(styleEl, highlightsLayer, hoverLayer, panel);
 
   const mountTarget = document.body || document.documentElement;
   mountTarget.appendChild(host);
 
   let currentReport = initialReport;
   let inspectMode = false;
+  let minimized = false;
+  let previousDocCursor: string | null = null;
+  let lastHoveredEl: Element | null = null;
+  let repositionRaf: number | null = null;
+
+  let inspectedState: {
+    targetRef: WeakRef<Element> | undefined;
+    trapRef: WeakRef<Element> | undefined;
+    diagnosis: StackingDiagnosis;
+  } | null = null;
 
   const setBadgeValue = (el: HTMLElement, value: number, display?: string) => {
     el.textContent = display ?? String(value);
     el.className = `ls-badge-val ${value > 0 ? 'ls-val-danger' : 'ls-val-ok'}`;
   };
 
+  const syncPill = (report: LayoutReport) => {
+    const hasBugs = report.totalIssues > 0;
+    pillDot.className = `ls-dot ${hasBugs ? 'ls-dot-danger' : 'ls-dot-ok'}`;
+    pillLabel.textContent = `layout-scan · ${report.totalIssues} issue${report.totalIssues === 1 ? '' : 's'}`;
+  };
+
+  const setMinimized = (next: boolean) => {
+    minimized = next;
+    fullBody.hidden = minimized;
+    pillBtn.hidden = !minimized;
+    panel.classList.toggle('ls-panel-pill', minimized);
+    if (minimized && inspectMode) {
+      setInspectMode(false);
+    }
+  };
+
+  const clearHoverPreview = () => {
+    lastHoveredEl = null;
+    hoverLayer.replaceChildren();
+  };
+
+  const setInspectMode = (active: boolean) => {
+    inspectMode = active;
+    inspectBtn.classList.toggle('ls-btn-active', active);
+    inspectBtn.textContent = active ? 'Click element (Esc)...' : 'Z-Index Inspect';
+
+    if (active) {
+      if (previousDocCursor === null) {
+        previousDocCursor = document.documentElement?.style.cursor ?? '';
+      }
+      if (document.documentElement) {
+        document.documentElement.style.cursor = 'crosshair';
+      }
+    } else {
+      if (document.documentElement && previousDocCursor !== null) {
+        document.documentElement.style.cursor = previousDocCursor;
+        previousDocCursor = null;
+      }
+      clearHoverPreview();
+    }
+  };
+
+  const addHighlightBox = (
+    target: Element | null,
+    cssClass: string,
+    tagClass: string,
+    label: string,
+  ): DOMRect | null => {
+    if (!target || !target.isConnected || isIgnoredElement(target)) return null;
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) return null;
+
+    const box = document.createElement('div');
+    box.className = `ls-box ${cssClass}`;
+    box.style.left = `${rect.left}px`;
+    box.style.top = `${rect.top}px`;
+    box.style.width = `${rect.width}px`;
+    box.style.height = `${rect.height}px`;
+
+    const tag = document.createElement('span');
+    tag.className = `ls-tag ${tagClass}`;
+    tag.textContent = label;
+    box.appendChild(tag);
+    highlightsLayer.appendChild(box);
+    return rect;
+  };
+
   const renderHighlights = (report: LayoutReport) => {
     highlightsLayer.replaceChildren();
 
-    const addRectHighlight = (
-      selector: string,
-      kind: 'overflow' | 'sticky' | 'stacking',
-      label: string,
-    ) => {
-      const target = safeQuerySelector(selector);
-      if (!target || isIgnoredElement(target)) return;
-      const rect = target.getBoundingClientRect();
-      if (rect.width <= 0 && rect.height <= 0) return;
-
-      const box = document.createElement('div');
-      box.className = `ls-box ls-box-${kind}`;
-      box.style.left = `${rect.left}px`;
-      box.style.top = `${rect.top}px`;
-      box.style.width = `${rect.width}px`;
-      box.style.height = `${rect.height}px`;
-
-      const tag = document.createElement('span');
-      tag.className = `ls-tag ls-tag-${kind}`;
-      tag.textContent = label;
-      box.appendChild(tag);
-      highlightsLayer.appendChild(box);
-    };
-
     for (const item of report.overflow) {
-      addRectHighlight(item.selector, 'overflow', `+${item.overflowPx}px`);
+      const target = resolveIssueElement(item.elementRef, item.selector);
+      addHighlightBox(
+        target,
+        'ls-box-overflow',
+        'ls-tag-overflow',
+        `+${item.overflowPx}px`,
+      );
     }
     for (const item of report.sticky) {
-      addRectHighlight(item.selector, 'sticky', `sticky:${item.reason}`);
+      const target = resolveIssueElement(item.elementRef, item.selector);
+      addHighlightBox(
+        target,
+        'ls-box-sticky',
+        'ls-tag-sticky',
+        `sticky:${item.reason}`,
+      );
     }
     for (const item of report.stacking) {
-      addRectHighlight(item.selector, 'stacking', `z:${item.zIndex} trapped`);
+      const target = resolveIssueElement(item.elementRef, item.selector);
+      addHighlightBox(
+        target,
+        'ls-box-stacking',
+        'ls-tag-stacking',
+        item.severity === 'high' ? `fixed/z:${item.zIndex} trapped` : `z:${item.zIndex} trapped`,
+      );
     }
 
-    if (report.cls.length > 0 && typeof document.createElementNS === 'function') {
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    // Dual-highlight active inspected target + trapping ancestor
+    let inspectConnector: { from: DOMRect; to: DOMRect } | null = null;
+    if (inspectedState) {
+      const { targetRef, trapRef, diagnosis } = inspectedState;
+      const inspectedEl = resolveIssueElement(targetRef, diagnosis.elementSelector);
+      const inspectedRect = addHighlightBox(
+        inspectedEl,
+        'ls-box-inspect-target',
+        'ls-tag-inspect-target',
+        `target z:${diagnosis.zIndex}`,
+      );
+      if (diagnosis.trappedBy) {
+        const trapEl = resolveIssueElement(trapRef, diagnosis.trappedBy.selector);
+        const trapRect = addHighlightBox(
+          trapEl,
+          'ls-box-inspect-trap',
+          'ls-tag-inspect-trap',
+          `trap (${diagnosis.trappedBy.property}: ${diagnosis.trappedBy.value})`,
+        );
+        if (inspectedRect && trapRect) {
+          inspectConnector = { from: inspectedRect, to: trapRect };
+        }
+      }
+    }
+
+    if (
+      (report.cls.length > 0 || inspectConnector !== null) &&
+      typeof document.createElementNS === 'function'
+    ) {
+      const svg = document.createElementNS(SVG_NS, 'svg');
       svg.setAttribute('class', 'ls-cls-svg');
+
+      const defs = document.createElementNS(SVG_NS, 'defs');
+      defs.append(
+        createArrowMarker('ls-cls-arrow', '#38bdf8'),
+        createArrowMarker('ls-trap-arrow', '#f59e0b'),
+      );
+      svg.appendChild(defs);
+
       for (const shift of report.cls) {
         for (const src of shift.sources) {
+          // Ghost outline of pre-shift position
+          const ghost = document.createElementNS(SVG_NS, 'rect');
+          ghost.setAttribute('x', String(src.previousRect.x));
+          ghost.setAttribute('y', String(src.previousRect.y));
+          ghost.setAttribute('width', String(Math.max(1, src.previousRect.width)));
+          ghost.setAttribute('height', String(Math.max(1, src.previousRect.height)));
+          ghost.setAttribute('fill', 'rgba(56, 189, 248, 0.08)');
+          ghost.setAttribute('stroke', '#38bdf8');
+          ghost.setAttribute('stroke-width', '1.5');
+          ghost.setAttribute('stroke-dasharray', '4 3');
+          ghost.setAttribute('rx', '3');
+          svg.appendChild(ghost);
+
+          const liveEl = src.elementRef?.deref();
+          const liveRect =
+            liveEl && liveEl.isConnected ? liveEl.getBoundingClientRect() : null;
+          const destRect = liveRect
+            ? {
+                x: liveRect.left,
+                y: liveRect.top,
+                width: liveRect.width,
+                height: liveRect.height,
+              }
+            : src.currentRect;
+
           const x1 = src.previousRect.x + src.previousRect.width / 2;
           const y1 = src.previousRect.y + src.previousRect.height / 2;
-          const x2 = src.currentRect.x + src.currentRect.width / 2;
-          const y2 = src.currentRect.y + src.currentRect.height / 2;
-          const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+          const x2 = destRect.x + destRect.width / 2;
+          const y2 = destRect.y + destRect.height / 2;
+
+          const line = document.createElementNS(SVG_NS, 'line');
           line.setAttribute('x1', String(x1));
           line.setAttribute('y1', String(y1));
           line.setAttribute('x2', String(x2));
@@ -343,10 +664,53 @@ export function mountHud(
           line.setAttribute('stroke', '#38bdf8');
           line.setAttribute('stroke-width', '2');
           line.setAttribute('stroke-dasharray', '4 2');
+          line.setAttribute('marker-end', 'url(#ls-cls-arrow)');
           svg.appendChild(line);
+
+          const deltaParts: string[] = [];
+          if (src.dy !== 0) deltaParts.push(`dy:${src.dy > 0 ? '+' : ''}${src.dy}px`);
+          if (src.dx !== 0) deltaParts.push(`dx:${src.dx > 0 ? '+' : ''}${src.dx}px`);
+          const badge = document.createElement('div');
+          badge.className = 'ls-cls-badge';
+          badge.textContent = `CLS ${shift.value.toFixed(3)}${deltaParts.length > 0 ? ` · ${deltaParts.join(' ')}` : ''}`;
+          badge.style.left = `${Math.max(4, Math.round((x1 + x2) / 2))}px`;
+          badge.style.top = `${Math.max(4, Math.round((y1 + y2) / 2) - 10)}px`;
+          highlightsLayer.appendChild(badge);
         }
       }
+
+      if (inspectConnector) {
+        const { from, to } = inspectConnector;
+        const x1 = from.left + from.width / 2;
+        const y1 = from.top + from.height / 2;
+        const x2 = to.left + to.width / 2;
+        const y2 = to.top + to.height / 2;
+
+        const connector = document.createElementNS(SVG_NS, 'line');
+        connector.setAttribute('x1', String(x1));
+        connector.setAttribute('y1', String(y1));
+        connector.setAttribute('x2', String(x2));
+        connector.setAttribute('y2', String(y2));
+        connector.setAttribute('stroke', '#f59e0b');
+        connector.setAttribute('stroke-width', '2');
+        connector.setAttribute('stroke-dasharray', '5 3');
+        connector.setAttribute('marker-end', 'url(#ls-trap-arrow)');
+        svg.appendChild(connector);
+      }
+
       highlightsLayer.appendChild(svg);
+    }
+  };
+
+  const scheduleReposition = () => {
+    if (repositionRaf !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      repositionRaf = requestAnimationFrame(() => {
+        repositionRaf = null;
+        renderHighlights(currentReport);
+      });
+    } else {
+      renderHighlights(currentReport);
     }
   };
 
@@ -367,6 +731,15 @@ export function mountHud(
 
     inspectCard.append(heading, cause, fix);
 
+    if (diagnosis.stackingChain.length > 1) {
+      const chain = document.createElement('div');
+      chain.className = 'ls-chain-note';
+      chain.textContent = `Chain: ${diagnosis.stackingChain
+        .map((c) => `${c.selector} (${c.property}: ${c.value})`)
+        .join(' -> ')}`;
+      inspectCard.appendChild(chain);
+    }
+
     if (diagnosis.reactSource) {
       const reactLine = document.createElement('div');
       reactLine.textContent = `React: <${diagnosis.reactSource.componentName}>${
@@ -386,7 +759,43 @@ export function mountHud(
     setBadgeValue(stickyVal, report.sticky.length);
     setBadgeValue(stackingVal, report.stacking.length);
     setBadgeValue(clsVal, report.clsTotal, report.clsTotal.toFixed(3));
+    syncPill(report);
     renderHighlights(report);
+  };
+
+  const onHoverMove = (event: MouseEvent) => {
+    if (!inspectMode) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (host.contains(target) || isIgnoredElement(target)) {
+      clearHoverPreview();
+      return;
+    }
+    if (target === lastHoveredEl) return;
+    lastHoveredEl = target;
+
+    const rect = target.getBoundingClientRect();
+    hoverLayer.replaceChildren();
+    if (rect.width <= 0 && rect.height <= 0) return;
+
+    const box = document.createElement('div');
+    box.className = 'ls-hover-box';
+    box.style.left = `${rect.left}px`;
+    box.style.top = `${rect.top}px`;
+    box.style.width = `${rect.width}px`;
+    box.style.height = `${rect.height}px`;
+
+    const detailed = diagnoseStackingContextDetailed(target);
+    const label = document.createElement('div');
+    label.className = 'ls-hover-label';
+    const trapSummary = detailed.diagnosis.trappedBy
+      ? `trapped by ${detailed.diagnosis.trappedBy.selector}`
+      : 'root context';
+    label.textContent = `${detailed.diagnosis.elementSelector} · z:${detailed.diagnosis.zIndex} · ${trapSummary}`;
+    label.style.left = `${Math.max(4, Math.min(rect.left, (window.innerWidth || 375) - 240))}px`;
+    label.style.top = `${Math.max(4, rect.top - 22)}px`;
+
+    hoverLayer.append(box, label);
   };
 
   const onDocumentClick = (event: MouseEvent) => {
@@ -398,20 +807,53 @@ export function mountHud(
     event.preventDefault();
     event.stopPropagation();
 
-    const diagnosis = diagnoseStackingContext(target);
-    renderDiagnosis(diagnosis);
-    inspectMode = false;
-    inspectBtn.classList.remove('ls-btn-active');
-    inspectBtn.textContent = 'Z-Index Inspect';
+    const detailed = diagnoseStackingContextDetailed(target);
+    inspectedState = {
+      targetRef: typeof WeakRef !== 'undefined' ? new WeakRef(target) : undefined,
+      trapRef:
+        detailed.trappedByElement && typeof WeakRef !== 'undefined'
+          ? new WeakRef(detailed.trappedByElement)
+          : undefined,
+      diagnosis: detailed.diagnosis,
+    };
+
+    renderDiagnosis(detailed.diagnosis);
+    setInspectMode(false);
+    renderHighlights(currentReport);
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && inspectMode) {
+      event.preventDefault();
+      setInspectMode(false);
+      return;
+    }
+    if (
+      event.altKey &&
+      event.shiftKey &&
+      (event.code === 'KeyL' || event.key.toLowerCase() === 'l')
+    ) {
+      event.preventDefault();
+      setMinimized(!minimized);
+    }
   };
 
   inspectBtn.addEventListener('click', () => {
-    inspectMode = !inspectMode;
-    inspectBtn.classList.toggle('ls-btn-active', inspectMode);
-    inspectBtn.textContent = inspectMode ? 'Click element...' : 'Z-Index Inspect';
-    if (!inspectMode) {
+    const next = !inspectMode;
+    setInspectMode(next);
+    if (!next) {
       inspectCard.hidden = true;
+      inspectedState = null;
+      renderHighlights(currentReport);
     }
+  });
+
+  minimizeBtn.addEventListener('click', () => {
+    setMinimized(true);
+  });
+
+  pillBtn.addEventListener('click', () => {
+    setMinimized(false);
   });
 
   rescanBtn.addEventListener('click', () => {
@@ -432,7 +874,17 @@ export function mountHud(
   });
 
   const destroy = () => {
+    if (repositionRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(repositionRaf);
+      repositionRaf = null;
+    }
+    setInspectMode(false);
     document.removeEventListener('click', onDocumentClick, true);
+    document.removeEventListener('pointermove', onHoverMove, true);
+    document.removeEventListener('mousemove', onHoverMove, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('scroll', scheduleReposition, true);
+    window.removeEventListener('resize', scheduleReposition);
     host.remove();
   };
 
@@ -442,6 +894,11 @@ export function mountHud(
   });
 
   document.addEventListener('click', onDocumentClick, true);
+  document.addEventListener('pointermove', onHoverMove, { capture: true, passive: true });
+  document.addEventListener('mousemove', onHoverMove, { capture: true, passive: true });
+  document.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('scroll', scheduleReposition, { capture: true, passive: true });
+  window.addEventListener('resize', scheduleReposition, { passive: true });
   update(initialReport);
 
   return { update, destroy };

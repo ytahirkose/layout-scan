@@ -1,13 +1,13 @@
 {
   "name": "layout-scan",
-  "version": "0.1.0",
-  "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, and broken position: sticky — with Agent root-cause export & Playwright CI assertions.",
+  "version": "0.2.0",
+  "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, and broken position: sticky — with Agent root-cause export, MCP server, CLI URL checker, and Playwright CI assertions.",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "layout-scan": "./dist/cli.cjs"
+    "layout-scan": "dist/cli.cjs"
   },
   "exports": {
     ".": {
@@ -19,7 +19,9 @@
       "types": "./dist/playwright.d.ts",
       "import": "./dist/playwright.js",
       "require": "./dist/playwright.cjs"
-    }
+    },
+    "./llms.txt": "./llms.txt",
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
@@ -28,6 +30,8 @@
     "LICENSE",
     "AGENTS.md",
     "llms.txt",
+    "llms-full.txt",
+    "registry",
     "skills"
   ],
   "sideEffects": false,
@@ -49,6 +53,7 @@
     "position-sticky",
     "overflow",
     "playwright",
+    "mcp",
     "ai-agents",
     "typescript",
     "zero-dependencies"

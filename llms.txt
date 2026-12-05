@@ -12,23 +12,60 @@
   - `findBrokenSticky(root?, maxDepth?) => StickyIssue[]`
   - `findOverflowElements(root?, tolerance?, maxDepth?) => OverflowIssue[]`
   - `observeLayoutShifts(onShift) => () => void`
+  - `computeClsScore(entries) => number`
   - `extractReactSource(el) => ReactSourceInfo | undefined`
   - `formatForAgent(report) => string`
 - `layout-scan/playwright`:
   - `auditPageLayout(page, options?) => Promise<LayoutReport>`
   - `expectNoLayoutBugs(page, options?) => Promise<LayoutReport>`
 
-## CLI
-- `npx layout-scan --snippet`
-- `npx layout-scan --ci`
-- `npx layout-scan --agent-prompt`
-- `npx layout-scan --help`
+## Options & Defaults
+- `LayoutScanOptions`:
+  - `root`: `Element | Document` (default `document`)
+  - `overflowTolerance`: `number` (default `1`)
+  - `minZIndexThreshold`: `number` (default `50`)
+  - `maxDepth`: `number` (default `50`)
+  - `overlay`: `boolean` (default `true`)
+  - `trackCls`: `boolean` (default `true`)
+  - `onReport`: `(report: LayoutReport) => void`
+  - `onClsShift`: `(shift: ClsIssue, report: LayoutReport) => void`
+- `PlaywrightAuditOptions`:
+  - `overflowTolerance`: `number` (default `1`)
+  - `minZIndexThreshold`: `number` (default `50`)
+  - `maxDepth`: `number` (default `50`)
+  - `maxCls`: `number` (default `0.1`)
+  - `waitForClsMs`: `number` (default `0`)
+  - `failOn`: `{ overflow?: boolean; sticky?: boolean; stacking?: boolean; cls?: boolean }` (all default `true`)
 
-## Key Capabilities
-- Full W3C CSS stacking-context analyzer (15+ triggers including `transform`, `opacity < 1`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `isolation: isolate`, `mix-blend-mode`, `contain`, `will-change`, flex/grid child + `z-index`, positioned + `z-index`, `fixed`/`sticky`)
-- Broken `position: sticky` blocker detector (`ancestor-overflow`, `missing-inset`, `no-scroll-room`)
-- Horizontal overflow detector with clipped-ancestor (`overflow-x: hidden|clip|auto|scroll`) exclusion
-- CLS `PerformanceObserver('layout-shift')` tracker filtering `hadRecentInput`
-- React fiber (`__reactFiber$`) component & `_debugSource` extractor
-- Isolated Shadow DOM HUD (`data-layout-scan-ignore="true"`) with Z-Index Inspect & Copy for Agent
-- Self-contained Playwright/Puppeteer evaluator (`expectNoLayoutBugs`)
+## LayoutReport Shape
+- `url`: `string` (`'ssr'` outside browser)
+- `timestamp`: `number`
+- `viewport`: `{ width: number; height: number }`
+- `clsTotal`: `number` (Core Web Vitals max session window: 1s gap / 5s max duration)
+- `cls`: `ClsIssue[]` (`value`, `startTime`, `sources[{ selector, previousRect, currentRect, dx, dy, reactSource }]`)
+- `overflow`: `OverflowIssue[]` (`selector`, `overflowPx`, `direction`, `rect`, `viewportWidth`, `reactSource`)
+- `sticky`: `StickyIssue[]` (`selector`, `reason: 'ancestor-overflow'|'missing-inset'|'no-scroll-room'`, `blockingSelector`, `overflowProperty`, `overflowValue`)
+- `stacking`: `StackingIssue[]` (`severity: 'high'|'medium'`, `selector`, `zIndex`, `trappedBySelector`, `trappedByProperty`, `trappedByValue`, `stackingChain`)
+- `totalIssues`: `number`
+
+## CLI, MCP & Integrations
+- `npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json]`
+- `npx layout-scan mcp` (zero-dep stdio JSON-RPC 2.0 server exposing `audit_url` & `get_ci_guard`)
+- `claude mcp add layout-scan -- npx -y layout-scan mcp`
+- `npx layout-scan --snippet | --ci | --agent-prompt | --bookmarklet | --version | --help`
+- `registry/layout-scan-dev.json`: shadcn v4 `<LayoutScanDev />` component block (`devDependencies: ["layout-scan"]`)
+
+## Key Capabilities & HUD
+- Full W3C CSS stacking-context analyzer (15+ triggers: `transform`, `opacity < 1`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `isolation: isolate`, `mix-blend-mode`, `contain`, `will-change`, flex/grid child + `z-index`, positioned + `z-index`, `fixed`/`sticky`, `container-type`)
+- Top-Layer exemption (`:modal`, `:popover-open`), root wrapper `isolation: isolate` exemption (`#__next`, `#root`, `#app`, `[data-radix-portal]`, `[data-overlay-container]`), and always-flag `position: fixed` captured by `transform`/`filter`/etc. (`severity: 'high'`)
+- Broken `position: sticky` detector (`ancestor-overflow` for `hidden` & non-scrolling `auto`/`scroll`, `missing-inset`, axis-aware `no-scroll-room`); never flags `overflow: clip` or actively scrollable containers
+- Horizontal overflow radar (`window.scrollX`-aware, `<html>` `overflow-x: hidden|clip` clip check, ancestor/descendant deduplication, `CSS.escape` Tailwind selectors)
+- Real Chromium `PerformanceObserver({ type: 'layout-shift', buffered: true })` + React 19 `_debugStack` & React 18 `_debugSource` fiber attribution
+- Isolated Shadow DOM HUD (`data-layout-scan-ignore="true"`) with `Alt+Shift+L` minimize-to-pill, `WeakRef` scroll-synced highlights, SVG CLS vector arrows, Z-Index Inspect hover preview + `Escape` cancel + dual-highlight connector, and `execCommand('copy')` fallback
+
+## Negative Constraints (Never Do These)
+- NEVER guess `z-[99999]` or arbitrary `!important` z-index bumps inside a trapped stacking context; remove/move the trapping ancestor trigger or portal to `document.body`.
+- NEVER recommend `overflow-x: hidden` on `html`/`body` to mask mobile overflow; it breaks `position: sticky`. Fix the overflowing child (`min-width: 0`, `max-width: 100%`) or use `overflow: clip`.
+- NEVER flag `overflow: clip` as a `position: sticky` blocker; `overflow: clip` is the CSS-recommended sticky-safe clipping fix.
+- NEVER report native `:modal` / `:popover-open` top-layer elements or root `isolation: isolate` wrappers as trapped stacking contexts.
+- NEVER mutate `document` directly with un-ignored overlay elements; HUD roots must retain `data-layout-scan-ignore="true"`.

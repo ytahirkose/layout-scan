@@ -4,7 +4,7 @@
 export interface ReactSourceInfo {
   /** Resolved React component display name or function/class name. */
   componentName: string;
-  /** Source file path if `_debugSource` is attached (React dev builds). */
+  /** Source file path or URL if `_debugStack` (React 19) or `_debugSource` (React 18) is present. */
   fileName?: string;
   /** 1-based line number in the source file. */
   lineNumber?: number;
@@ -57,13 +57,16 @@ export interface StackingDiagnosis {
 }
 
 /**
- * Detected trapped `z-index` issue where a high `z-index` element is scoped inside an unexpected ancestor stacking context.
+ * Detected trapped `z-index` issue where a high `z-index` or `position: fixed` element
+ * is scoped inside an unexpected ancestor stacking context.
  */
 export interface StackingIssue {
   type: 'stacking';
-  /** Selector of the trapped high `z-index` element. */
+  /** Severity classification (`'high'` when `position: fixed` is captured by an ancestor property). */
+  severity?: 'high' | 'medium';
+  /** Selector of the trapped element. */
   selector: string;
-  /** Numeric `z-index` of the trapped element. */
+  /** Numeric `z-index` of the trapped element (or `0` for `position: fixed` with `z-index: auto`). */
   zIndex: number;
   /** Selector of the nearest ancestor stacking context trapping this element. */
   trappedBySelector: string;
@@ -85,6 +88,10 @@ export interface StackingIssue {
   message: string;
   /** Actionable 1-line fix recommendation. */
   suggestedFix: string;
+  /** Non-enumerable runtime WeakRef to the exact DOM node (in-browser HUD only). */
+  elementRef?: WeakRef<Element>;
+  /** Non-enumerable runtime WeakRef to the trapping ancestor DOM node (in-browser HUD only). */
+  trappedByElementRef?: WeakRef<Element>;
 }
 
 /**
@@ -101,11 +108,11 @@ export interface StickyIssue {
   selector: string;
   /** Specific failure mode. */
   reason: StickyFailureReason;
-  /** Selector of the blocking ancestor (when `reason === 'ancestor-overflow'`). */
+  /** Selector of the blocking ancestor (when `reason === 'ancestor-overflow'` or `'no-scroll-room'`). */
   blockingSelector?: string;
   /** Overflow CSS property name (`overflow`, `overflow-x`, `overflow-y`) blocking sticky. */
   overflowProperty?: string;
-  /** Overflow CSS value (`hidden`, `clip`, `auto`, `scroll`). */
+  /** Overflow CSS value (`hidden`, `auto`, `scroll`). */
   overflowValue?: string;
   /** Optional React source of the sticky element. */
   reactSource?: ReactSourceInfo;
@@ -115,6 +122,10 @@ export interface StickyIssue {
   message: string;
   /** Actionable 1-line fix recommendation. */
   suggestedFix: string;
+  /** Non-enumerable runtime WeakRef to the exact sticky DOM node (in-browser HUD only). */
+  elementRef?: WeakRef<Element>;
+  /** Non-enumerable runtime WeakRef to the blocking DOM node (in-browser HUD only). */
+  blockingElementRef?: WeakRef<Element>;
 }
 
 /**
@@ -142,6 +153,8 @@ export interface OverflowIssue {
   message: string;
   /** Actionable 1-line fix recommendation. */
   suggestedFix: string;
+  /** Non-enumerable runtime WeakRef to the exact overflowing DOM node (in-browser HUD only). */
+  elementRef?: WeakRef<Element>;
 }
 
 /**
@@ -170,6 +183,8 @@ export interface ClsSourceInfo {
   dy: number;
   /** Optional React source of the shifted element. */
   reactSource?: ReactSourceInfo;
+  /** Non-enumerable runtime WeakRef to the exact shifted DOM node (in-browser HUD only). */
+  elementRef?: WeakRef<Element>;
 }
 
 /**
@@ -204,7 +219,7 @@ export interface LayoutReport {
     width: number;
     height: number;
   };
-  /** Sum of non-input CLS scores observed. */
+  /** Maximum Core Web Vitals CLS session window score (1s gap, 5s max window) across non-input shifts. */
   clsTotal: number;
   /** Recorded CLS layout shift entries. */
   cls: ClsIssue[];
@@ -212,7 +227,7 @@ export interface LayoutReport {
   overflow: OverflowIssue[];
   /** Detected broken `position: sticky` elements. */
   sticky: StickyIssue[];
-  /** Detected trapped high `z-index` elements. */
+  /** Detected trapped high `z-index` or captured `position: fixed` elements. */
   stacking: StackingIssue[];
   /** Total count across all detected issue arrays (`overflow + sticky + stacking + cls`). */
   totalIssues: number;
@@ -226,7 +241,7 @@ export interface LayoutScanOptions {
   root?: Element | Document;
   /** Horizontal pixel tolerance before flagging overflow. Defaults to `1`. */
   overflowTolerance?: number;
-  /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `10`. */
+  /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `50`. */
   minZIndexThreshold?: number;
   /** Maximum DOM traversal depth. Defaults to `50`. */
   maxDepth?: number;
@@ -246,7 +261,7 @@ export interface LayoutScanOptions {
 export interface PlaywrightAuditOptions {
   /** Horizontal pixel tolerance before flagging overflow. Defaults to `1`. */
   overflowTolerance?: number;
-  /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `10`. */
+  /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `50`. */
   minZIndexThreshold?: number;
   /** Maximum DOM traversal depth. Defaults to `50`. */
   maxDepth?: number;

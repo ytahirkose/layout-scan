@@ -1,0 +1,17 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "layout-scan-dev",
+  "type": "registry:component",
+  "title": "Layout Scan Dev HUD",
+  "description": "Development-only React component that mounts the layout-scan CSS geometry X-ray HUD (CLS vectors, horizontal overflow radar, broken position: sticky, and trapped z-index inspector) with zero production bundle impact.",
+  "devDependencies": [
+    "layout-scan"
+  ],
+  "files": [
+    {
+      "path": "components/layout-scan-dev.tsx",
+      "type": "registry:component",
+      "content": "'use client';\n\nimport { useEffect } from 'react';\nimport type { LayoutScanOptions } from 'layout-scan';\n\nexport interface LayoutScanDevProps {\n  options?: LayoutScanOptions;\n}\n\n/**\n * Mounts the layout-scan diagnostic HUD exclusively in development.\n * Safe for Next.js App Router, Vite, and Remix SSR.\n */\nexport function LayoutScanDev({ options }: LayoutScanDevProps) {\n  useEffect(() => {\n    if (process.env.NODE_ENV !== 'development') {\n      return;\n    }\n\n    let cancelled = false;\n    let stop: (() => void) | undefined;\n\n    void import('layout-scan').then(({ startLayoutScan }) => {\n      if (cancelled) return;\n      stop = startLayoutScan(options);\n    });\n\n    return () => {\n      cancelled = true;\n      stop?.();\n    };\n  }, [options]);\n\n  return null;\n}\n"
+    }
+  ]
+}

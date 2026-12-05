@@ -1,11 +1,18 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  computeClsScore,
   diagnoseStackingContext,
   extractReactSource,
   findBrokenSticky,
   findOverflowElements,
   findTrappedZIndexElements,
   formatForAgent,
+  getSelectorPath,
   getStackingContextReason,
   isBrowser,
   isIgnoredElement,
@@ -16,7 +23,16 @@ import {
   stopLayoutScan,
 } from '../index';
 import { auditPageLayout, expectNoLayoutBugs } from '../playwright';
-import { runCli } from '../cli';
+import { getBrowserAuditExpression } from '../core/page-audit';
+import {
+  buildBookmarklet,
+  handleMcpMessage,
+  isDirectCliExecution,
+  runCli,
+  runCliAsync,
+  startMcpStdioServer,
+} from '../cli';
+import { copyText } from '../overlay/hud';
 import type { LayoutReport, PageLike } from '../types';
 
 function mockRect(
@@ -32,8 +48,8 @@ function mockRect(
     y: number;
   }>,
 ): void {
-  const width = rect.width ?? ((rect.right ?? 100) - (rect.left ?? 0));
-  const height = rect.height ?? ((rect.bottom ?? 40) - (rect.top ?? 0));
+  const width = rect.width ?? (rect.right ?? 100) - (rect.left ?? 0);
+  const height = rect.height ?? (rect.bottom ?? 40) - (rect.top ?? 0);
   const left = rect.left ?? rect.x ?? 0;
   const top = rect.top ?? rect.y ?? 0;
   const right = rect.right ?? left + width;
@@ -55,9 +71,27 @@ function mockRect(
   });
 }
 
+function mockScrollMetrics(
+  el: Element,
+  metrics: Partial<{
+    clientWidth: number;
+    clientHeight: number;
+    scrollWidth: number;
+    scrollHeight: number;
+  }>,
+): void {
+  for (const [key, val] of Object.entries(metrics)) {
+    Object.defineProperty(el, key, {
+      configurable: true,
+      value: val,
+    });
+  }
+}
+
 describe('layout-scan', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+    document.documentElement.removeAttribute('style');
     Object.defineProperty(document.documentElement, 'clientWidth', {
       configurable: true,
       value: 375,
@@ -65,6 +99,14 @@ describe('layout-scan', () => {
     Object.defineProperty(document.documentElement, 'clientHeight', {
       configurable: true,
       value: 812,
+    });
+    Object.defineProperty(window, 'scrollX', {
+      configurable: true,
+      value: 0,
+    });
+    Object.defineProperty(window, 'pageXOffset', {
+      configurable: true,
+      value: 0,
     });
   });
 
@@ -261,7 +303,99 @@ describe('layout-scan', () => {
     expect(issues[0]?.trappedByProperty).toBe('opacity');
   });
 
-  it('findBrokenSticky detects ancestor overflow: hidden, overflow: clip, and missing inset', () => {
+  it('respects default minZIndexThreshold=50 and always reports position: fixed captured by transform/filter/etc.', () => {
+    const transformBox = document.createElement('div');
+    transformBox.id = 'transform-box';
+    transformBox.style.transform = 'translateZ(0)';
+
+    const lowRelative = document.createElement('div');
+    lowRelative.id = 'low-relative';
+    lowRelative.style.position = 'relative';
+    lowRelative.style.zIndex = '30';
+
+    const fixedNoZ = document.createElement('div');
+    fixedNoZ.id = 'captured-fixed-auto';
+    fixedNoZ.style.position = 'fixed';
+
+    transformBox.append(lowRelative, fixedNoZ);
+    document.body.appendChild(transformBox);
+    mockRect(transformBox, { width: 300, height: 300 });
+    mockRect(lowRelative, { width: 100, height: 40 });
+    mockRect(fixedNoZ, { width: 200, height: 80 });
+
+    const defaultIssues = findTrappedZIndexElements(document);
+    expect(defaultIssues).toHaveLength(1);
+    expect(defaultIssues[0]?.selector).toBe('#captured-fixed-auto');
+    expect(defaultIssues[0]?.severity).toBe('high');
+    expect(defaultIssues[0]?.trappedByProperty).toBe('transform');
+
+    const loweredThresholdIssues = findTrappedZIndexElements(document, 50, 20);
+    expect(loweredThresholdIssues.map((i) => i.selector).sort()).toEqual([
+      '#captured-fixed-auto',
+      '#low-relative',
+    ]);
+  });
+
+  it('exempts native Top Layer (:modal / :popover-open) and root wrapper isolation: isolate', () => {
+    const nextWrapper = document.createElement('div');
+    nextWrapper.id = '__next';
+    nextWrapper.style.isolation = 'isolate';
+
+    const modalInsideNext = document.createElement('div');
+    modalInsideNext.id = 'next-modal';
+    modalInsideNext.style.position = 'fixed';
+    modalInsideNext.style.zIndex = '999';
+    nextWrapper.appendChild(modalInsideNext);
+
+    const radixPortal = document.createElement('div');
+    radixPortal.setAttribute('data-radix-portal', '');
+    radixPortal.style.isolation = 'isolate';
+    const radixDialog = document.createElement('div');
+    radixDialog.id = 'radix-dialog';
+    radixDialog.style.position = 'absolute';
+    radixDialog.style.zIndex = '200';
+    radixPortal.appendChild(radixDialog);
+
+    const transformCard = document.createElement('div');
+    transformCard.id = 'top-layer-host';
+    transformCard.style.transform = 'scale(1)';
+    const nativeDialog = document.createElement('dialog');
+    nativeDialog.id = 'native-modal';
+    nativeDialog.style.position = 'fixed';
+    nativeDialog.style.zIndex = '999';
+    const nativeMatches = nativeDialog.matches.bind(nativeDialog);
+    Object.defineProperty(nativeDialog, 'matches', {
+      configurable: true,
+      value: (selector: string) =>
+        selector === ':modal' ? true : nativeMatches(selector),
+    });
+    transformCard.appendChild(nativeDialog);
+
+    document.body.append(nextWrapper, radixPortal, transformCard);
+    for (const el of [
+      nextWrapper,
+      modalInsideNext,
+      radixPortal,
+      radixDialog,
+      transformCard,
+      nativeDialog,
+    ]) {
+      mockRect(el, { width: 200, height: 100 });
+    }
+
+    expect(findTrappedZIndexElements(document)).toEqual([]);
+    expect(diagnoseStackingContext(nativeDialog).trappedBy).toBeNull();
+    expect(diagnoseStackingContext(modalInsideNext).trappedBy).toBeNull();
+
+    // If #__next ALSO has transform, it MUST still trap!
+    nextWrapper.style.transform = 'translateY(1px)';
+    const issues = findTrappedZIndexElements(document);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.selector).toBe('#next-modal');
+    expect(issues[0]?.trappedByProperty).toBe('transform');
+  });
+
+  it('findBrokenSticky detects overflow: hidden and missing inset while NOT flagging overflow: clip', () => {
     const hiddenWrapper = document.createElement('div');
     hiddenWrapper.id = 'hidden-wrap';
     hiddenWrapper.style.overflow = 'hidden';
@@ -276,6 +410,12 @@ describe('layout-scan', () => {
     clipWrapper.id = 'clip-wrap';
     clipWrapper.style.overflowX = 'clip';
 
+    const stickyInClip = document.createElement('aside');
+    stickyInClip.id = 'sticky-in-clip';
+    stickyInClip.style.position = 'sticky';
+    stickyInClip.style.top = '0px';
+    clipWrapper.appendChild(stickyInClip);
+
     const stickyNoInset = document.createElement('aside');
     stickyNoInset.id = 'sticky-no-inset';
     stickyNoInset.style.position = 'sticky';
@@ -285,25 +425,74 @@ describe('layout-scan', () => {
     mockRect(hiddenWrapper, { width: 375, height: 1000 });
     mockRect(stickyWithHidden, { width: 375, height: 60 });
     mockRect(clipWrapper, { width: 375, height: 1000 });
+    mockRect(stickyInClip, { width: 375, height: 60 });
     mockRect(stickyNoInset, { width: 375, height: 60 });
 
     const issues = findBrokenSticky(document);
     const hiddenIssue = issues.find(
       (i) => i.selector === '#sticky-header' && i.reason === 'ancestor-overflow',
     );
+    const clipFalsePositive = issues.find((i) => i.selector === '#sticky-in-clip');
     const missingInsetIssue = issues.find(
       (i) => i.selector === '#sticky-no-inset' && i.reason === 'missing-inset',
     );
-    const clipIssue = issues.find(
+    const clipAncestorIssue = issues.find(
       (i) => i.selector === '#sticky-no-inset' && i.reason === 'ancestor-overflow',
     );
 
     expect(hiddenIssue?.blockingSelector).toBe('#hidden-wrap');
     expect(hiddenIssue?.overflowValue).toBe('hidden');
     expect(hiddenIssue?.suggestedFix).toContain('clip');
+    expect(clipFalsePositive).toBeUndefined();
     expect(missingInsetIssue).toBeDefined();
-    expect(clipIssue?.overflowValue).toBe('clip');
-    expect(clipIssue?.message).toContain('does not create a scroll container');
+    expect(clipAncestorIssue).toBeUndefined();
+  });
+
+  it('findBrokenSticky avoids false positives on actively scrollable containers and checks horizontal sticky axis', () => {
+    // 1. Intentional vertical scroll container (scrollHeight > clientHeight)
+    const verticalScroll = document.createElement('div');
+    verticalScroll.id = 'real-scroll-box';
+    verticalScroll.style.overflowY = 'auto';
+    const stickyInScroll = document.createElement('div');
+    stickyInScroll.id = 'working-sticky';
+    stickyInScroll.style.position = 'sticky';
+    stickyInScroll.style.top = '0px';
+    verticalScroll.appendChild(stickyInScroll);
+
+    mockRect(verticalScroll, { width: 375, height: 400 });
+    mockScrollMetrics(verticalScroll, { clientHeight: 400, scrollHeight: 1200 });
+    mockRect(stickyInScroll, { width: 375, height: 48 });
+
+    // 2. Horizontal-only sticky inside equal-height wide parent (must NOT trigger height no-scroll-room!)
+    const wideTrack = document.createElement('div');
+    wideTrack.id = 'wide-track';
+    const horizSticky = document.createElement('div');
+    horizSticky.id = 'horiz-sticky';
+    horizSticky.style.position = 'sticky';
+    horizSticky.style.left = '0px';
+    wideTrack.appendChild(horizSticky);
+
+    mockRect(wideTrack, { width: 900, height: 64 });
+    mockRect(horizSticky, { width: 120, height: 64 });
+
+    // 3. Horizontal-only sticky with matching width DOES trigger no-scroll-room
+    const tightTrack = document.createElement('div');
+    tightTrack.id = 'tight-track';
+    const stuckHoriz = document.createElement('div');
+    stuckHoriz.id = 'stuck-horiz';
+    stuckHoriz.style.position = 'sticky';
+    stuckHoriz.style.left = '0px';
+    tightTrack.appendChild(stuckHoriz);
+
+    mockRect(tightTrack, { width: 120, height: 200 });
+    mockRect(stuckHoriz, { width: 120, height: 64 });
+
+    document.body.append(verticalScroll, wideTrack, tightTrack);
+
+    const issues = findBrokenSticky(document);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.selector).toBe('#stuck-horiz');
+    expect(issues[0]?.reason).toBe('no-scroll-room');
   });
 
   it('findBrokenSticky detects zero scroll room when parent height <= sticky height', () => {
@@ -348,6 +537,53 @@ describe('layout-scan', () => {
     expect(issues[0]?.direction).toBe('right');
   });
 
+  it('findOverflowElements handles window.scrollX, <html> overflow-x clip/hidden, and descendant deduplication', () => {
+    // 1. Scrolled viewport: normal box at doc 0..375 has rect.left=-120, rect.right=255 -> NOT left overflow!
+    Object.defineProperty(window, 'scrollX', { configurable: true, value: 120 });
+
+    const normalBox = document.createElement('div');
+    normalBox.id = 'normal-scrolled';
+    mockRect(normalBox, { left: -120, right: 255, width: 375, height: 40 });
+
+    // Table overflowing to docRight = 600 (rect.right = 480 when scrollX = 120) with 5 child cells
+    const table = document.createElement('table');
+    table.id = 'wide-table';
+    mockRect(table, { left: -120, right: 480, width: 600, height: 80 });
+    const row = document.createElement('tr');
+    mockRect(row, { left: -120, right: 480, width: 600, height: 80 });
+    for (let i = 0; i < 5; i++) {
+      const td = document.createElement('td');
+      mockRect(td, { left: -120 + i * 120, right: i * 120, width: 120, height: 40 });
+      row.appendChild(td);
+    }
+    table.appendChild(row);
+
+    document.body.append(normalBox, table);
+
+    const scrolledIssues = findOverflowElements(document, 1);
+    expect(scrolledIssues).toHaveLength(1);
+    expect(scrolledIssues[0]?.selector).toBe('#wide-table');
+    expect(scrolledIssues[0]?.direction).toBe('right');
+    expect(scrolledIssues[0]?.overflowPx).toBe(225);
+
+    // 2. <html> with overflow-x: clip suppresses viewport overflow
+    document.documentElement.style.overflowX = 'clip';
+    expect(findOverflowElements(document, 1)).toEqual([]);
+
+    // 3. <html> with overflow-x: auto does NOT suppress overflow
+    document.documentElement.style.overflowX = 'auto';
+    expect(findOverflowElements(document, 1)).toHaveLength(1);
+  });
+
+  it('escapes Tailwind utility classes via CSS.escape in selectors', () => {
+    const el = document.createElement('div');
+    el.className = 'md:w-1/2 z-[999]';
+    document.body.appendChild(el);
+    const selector = getSelectorPath(el);
+    expect(selector).toContain('md\\:w-1\\/2');
+    expect(selector).toContain('z-\\[999\\]');
+  });
+
   it('isVisibleElement filters display:none, visibility:hidden, and zero-rect elements', () => {
     const hiddenDisplay = document.createElement('div');
     hiddenDisplay.style.display = 'none';
@@ -371,7 +607,7 @@ describe('layout-scan', () => {
     expect(isVisibleElement(visible)).toBe(true);
   });
 
-  it('extractReactSource reads __reactFiber$ component name and _debugSource', () => {
+  it('extractReactSource reads __reactFiber$ component name and _debugSource (React 18 fallback)', () => {
     const btn = document.createElement('button');
     function PricingDrawer() {}
     PricingDrawer.displayName = 'PricingDrawer';
@@ -396,6 +632,74 @@ describe('layout-scan', () => {
       lineNumber: 42,
       columnNumber: 7,
     });
+  });
+
+  it('extractReactSource parses React 19 _debugStack before _debugSource (V8 & Safari frames)', () => {
+    const card = document.createElement('div');
+    function CheckoutModal() {}
+
+    const react19Stack = [
+      'Error: react-stack-top-frame',
+      '    at jsxDEV (http://localhost:5173/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=123:88:12)',
+      '    at CheckoutModal (http://localhost:5173/src/components/CheckoutModal.tsx?t=999:73:11)',
+      '    at App (http://localhost:5173/src/App.tsx:12:5)',
+    ].join('\n');
+
+    (card as unknown as Record<string, unknown>).__reactFiber$r19 = {
+      type: 'div',
+      _debugStack: { stack: react19Stack },
+      return: {
+        type: CheckoutModal,
+        _debugSource: {
+          fileName: 'legacy/OldPath.tsx',
+          lineNumber: 1,
+        },
+        return: null,
+      },
+    };
+
+    expect(extractReactSource(card)).toEqual({
+      componentName: 'CheckoutModal',
+      fileName: 'http://localhost:5173/src/components/CheckoutModal.tsx',
+      lineNumber: 73,
+      columnNumber: 11,
+    });
+
+    // Safari / Firefox stack format
+    const safariEl = document.createElement('span');
+    (safariEl as unknown as Record<string, unknown>).__reactFiber$saf = {
+      type: 'span',
+      _debugStack: {
+        stack: [
+          'jsxDEV@http://localhost:3000/node_modules/react/jsx-dev-runtime.js:12:3',
+          'PriceTag@http://localhost:3000/src/PriceTag.tsx:29:9',
+        ].join('\n'),
+      },
+      return: null,
+    };
+    expect(extractReactSource(safariEl)).toEqual({
+      componentName: 'PriceTag',
+      fileName: 'http://localhost:3000/src/PriceTag.tsx',
+      lineNumber: 29,
+      columnNumber: 9,
+    });
+  });
+
+  it('computeClsScore implements Core Web Vitals max session window (1s gap / 5s max window)', () => {
+    // 1s gap splits sessions: [100ms: 0.08, 600ms: 0.07] = 0.15 vs [2000ms: 0.06] = 0.06
+    expect(
+      computeClsScore([
+        { startTime: 100, value: 0.08 },
+        { startTime: 600, value: 0.07 },
+        { startTime: 2000, value: 0.06 },
+      ]),
+    ).toBe(0.15);
+
+    // 5s max window cap: 7 entries from 0..4800ms = 0.35, then 5600ms starts a new window
+    const steadyBurst = [0, 800, 1600, 2400, 3200, 4000, 4800, 5600].map(
+      (startTime) => ({ startTime, value: 0.05 }),
+    );
+    expect(computeClsScore(steadyBurst)).toBe(0.35);
   });
 
   it('observeLayoutShifts tracks non-input shifts with dx/dy vectors and skips hadRecentInput', () => {
@@ -473,6 +777,53 @@ describe('layout-scan', () => {
     expect(disconnectMock).toHaveBeenCalledTimes(1);
   });
 
+  it('scanLayout reuses per-scan WeakMap caches and startLayoutScan rAF-throttles CLS updates', async () => {
+    const getStyleSpy = vi.spyOn(window, 'getComputedStyle');
+
+    const box = document.createElement('div');
+    box.id = 'cached-box';
+    box.style.position = 'sticky';
+    box.style.top = '0px';
+    document.body.appendChild(box);
+    mockRect(box, { width: 200, height: 40 });
+
+    scanLayout();
+    const callsFirstScan = getStyleSpy.mock.calls.filter(([target]) => target === box).length;
+    expect(callsFirstScan).toBe(1);
+
+    // Test rAF batching of CLS shifts
+    const holder: { cb: ((list: { getEntries: () => unknown[] }) => void) | null } = {
+      cb: null,
+    };
+    class MockPO {
+      static supportedEntryTypes = ['layout-shift'];
+      constructor(cb: (list: { getEntries: () => unknown[] }) => void) {
+        holder.cb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('PerformanceObserver', MockPO);
+
+    const onReport = vi.fn();
+    const onClsShift = vi.fn();
+    const stop = startLayoutScan({ overlay: false, onReport, onClsShift });
+    expect(onReport).toHaveBeenCalledTimes(1);
+
+    holder.cb?.({
+      getEntries: () => [
+        { value: 0.05, hadRecentInput: false, startTime: 100, sources: [] },
+        { value: 0.08, hadRecentInput: false, startTime: 250, sources: [] },
+      ],
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(onReport).toHaveBeenCalledTimes(2);
+    expect(onClsShift).toHaveBeenCalledTimes(2);
+    expect(onReport.mock.calls[1]?.[0]?.clsTotal).toBe(0.13);
+    stop();
+  });
+
   it('formatForAgent produces concise structured diagnostics for all issue categories', () => {
     const emptyReport: LayoutReport = {
       url: 'https://example.com',
@@ -539,6 +890,7 @@ describe('layout-scan', () => {
       stacking: [
         {
           type: 'stacking',
+          severity: 'high',
           selector: '#popover',
           zIndex: 9999,
           trappedBySelector: '#animated-card',
@@ -560,11 +912,12 @@ describe('layout-scan', () => {
     expect(output).toContain('## OVERFLOW');
     expect(output).toContain('## BROKEN STICKY');
     expect(output).toContain('## TRAPPED Z-INDEX');
+    expect(output).toContain('[HIGH]');
     expect(output).toContain('<Popover> (Popover.tsx:88)');
     expect(output).toContain('Portal #popover to document.body.');
   });
 
-  it('mounts Shadow DOM HUD with data-layout-scan-ignore, inspects z-index on click, and unmounts cleanly', () => {
+  it('mounts Shadow DOM HUD with data-layout-scan-ignore, hover preview, Escape cancel, dual-highlight SVG connector, and unmounts cleanly', () => {
     const trap = document.createElement('div');
     trap.id = 'hud-trap';
     trap.style.transform = 'scale(1)';
@@ -575,8 +928,8 @@ describe('layout-scan', () => {
     trap.appendChild(target);
     document.body.appendChild(trap);
 
-    mockRect(trap, { width: 200, height: 200 });
-    mockRect(target, { width: 100, height: 40 });
+    mockRect(trap, { left: 0, top: 0, width: 200, height: 200 });
+    mockRect(target, { left: 20, top: 20, width: 100, height: 40 });
 
     const stop = startLayoutScan({ trackCls: false });
     const hudHost = document.getElementById('layout-scan-hud-root');
@@ -589,18 +942,130 @@ describe('layout-scan', () => {
     const inspectBtn = buttons.find((b) => b.textContent === 'Z-Index Inspect');
     expect(inspectBtn).toBeDefined();
 
+    // Activate inspect, trigger hover preview, then cancel with Escape
+    inspectBtn?.click();
+    target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    expect(hudHost?.shadowRoot?.querySelector('.ls-hover-box')).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(hudHost?.shadowRoot?.querySelector('.ls-hover-box')).toBeNull();
+    expect(inspectBtn?.textContent).toBe('Z-Index Inspect');
+
+    // Re-enter inspect and click target to render dual-highlight + SVG connector
     inspectBtn?.click();
     target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 
     const inspectCard = hudHost?.shadowRoot?.querySelector('.ls-inspect-card') as HTMLElement | null;
     expect(inspectCard?.hidden).toBe(false);
     expect(inspectCard?.textContent).toContain('#hud-trap');
+    expect(hudHost?.shadowRoot?.querySelector('.ls-box-inspect-target')).not.toBeNull();
+    expect(hudHost?.shadowRoot?.querySelector('.ls-box-inspect-trap')).not.toBeNull();
+    expect(hudHost?.shadowRoot?.querySelector('marker#ls-trap-arrow')).not.toBeNull();
 
     stop();
     expect(document.getElementById('layout-scan-hud-root')).toBeNull();
   });
 
-  it('HUD Copy for Agent writes formatted diagnostics to clipboard and Rescan updates badges', async () => {
+  it('HUD targets exact WeakRef element across duplicate classes, updates on passive scroll, and toggles pill via Alt+Shift+L', async () => {
+    const firstCard = document.createElement('div');
+    firstCard.className = 'card';
+    mockRect(firstCard, { left: 0, top: 10, width: 200, height: 50 });
+
+    const secondCard = document.createElement('div');
+    secondCard.className = 'card';
+    mockRect(secondCard, { left: 0, top: 90, width: 520, height: 50 });
+
+    document.body.append(firstCard, secondCard);
+
+    const stop = startLayoutScan({ trackCls: false });
+    const hudHost = document.getElementById('layout-scan-hud-root');
+    const ovBox = hudHost?.shadowRoot?.querySelector('.ls-box-overflow') as HTMLElement | null;
+    expect(ovBox?.style.top).toBe('90px');
+    expect(ovBox?.style.width).toBe('520px');
+
+    // Simulate scroll changing secondCard's top rect
+    mockRect(secondCard, { left: 0, top: 30, width: 520, height: 50 });
+    window.dispatchEvent(new Event('scroll'));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const updatedBox = hudHost?.shadowRoot?.querySelector('.ls-box-overflow') as HTMLElement | null;
+    expect(updatedBox?.style.top).toBe('30px');
+
+    // Toggle minimize-to-pill via Alt+Shift+L
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'L',
+        code: 'KeyL',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+      }),
+    );
+    const panel = hudHost?.shadowRoot?.querySelector('.ls-panel');
+    expect(panel?.classList.contains('ls-panel-pill')).toBe(true);
+
+    // Expand back via Alt+Shift+L
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'L',
+        code: 'KeyL',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+      }),
+    );
+    expect(panel?.classList.contains('ls-panel-pill')).toBe(false);
+
+    stop();
+  });
+
+  it('HUD renders CLS SVG arrowhead marker, dashed ghost rect, and displacement badge', async () => {
+    const holder: { cb: ((list: { getEntries: () => unknown[] }) => void) | null } = {
+      cb: null,
+    };
+    class MockPO {
+      static supportedEntryTypes = ['layout-shift'];
+      constructor(cb: (list: { getEntries: () => unknown[] }) => void) {
+        holder.cb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('PerformanceObserver', MockPO);
+
+    const cta = document.createElement('div');
+    cta.id = 'cls-cta';
+    document.body.appendChild(cta);
+    mockRect(cta, { left: 20, top: 140, width: 200, height: 40 });
+
+    const stop = startLayoutScan();
+    holder.cb?.({
+      getEntries: () => [
+        {
+          value: 0.125,
+          hadRecentInput: false,
+          startTime: 300,
+          sources: [
+            {
+              node: cta,
+              previousRect: { x: 20, y: 80, width: 200, height: 40 },
+              currentRect: { x: 20, y: 140, width: 200, height: 40 },
+            },
+          ],
+        },
+      ],
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const hudHost = document.getElementById('layout-scan-hud-root');
+    expect(hudHost?.shadowRoot?.querySelector('marker#ls-cls-arrow')).not.toBeNull();
+    expect(hudHost?.shadowRoot?.querySelector('svg rect[stroke-dasharray="4 3"]')).not.toBeNull();
+    expect(hudHost?.shadowRoot?.querySelector('.ls-cls-badge')?.textContent).toContain('dy:+60px');
+
+    stop();
+  });
+
+  it('HUD Copy for Agent writes formatted diagnostics to clipboard, supports execCommand fallback, and Rescan updates badges', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
 
@@ -622,6 +1087,20 @@ describe('layout-scan', () => {
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(writeText.mock.calls[0]?.[0]).toContain('#late-overflow');
     stop();
+
+    // Test execCommand('copy') fallback when navigator.clipboard throws
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('No HTTPS')) },
+    });
+    const execSpy = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: execSpy,
+    });
+
+    const fallbackOk = await copyText('agent-diagnostic-text');
+    expect(fallbackOk).toBe(true);
+    expect(execSpy).toHaveBeenCalledWith('copy');
   });
 
   it('diagnoseStackingContext warns when transform captures position: fixed', () => {
@@ -651,7 +1130,7 @@ describe('layout-scan', () => {
     const childA = document.createElement('div');
     childA.id = 'child-a';
     childA.style.position = 'relative';
-    childA.style.zIndex = '20';
+    childA.style.zIndex = '60';
     isoWrap.appendChild(childA);
 
     const containWrap = document.createElement('div');
@@ -660,7 +1139,7 @@ describe('layout-scan', () => {
     const childB = document.createElement('div');
     childB.id = 'child-b';
     childB.style.position = 'absolute';
-    childB.style.zIndex = '30';
+    childB.style.zIndex = '70';
     containWrap.appendChild(childB);
 
     const wcWrap = document.createElement('div');
@@ -669,7 +1148,7 @@ describe('layout-scan', () => {
     const childC = document.createElement('div');
     childC.id = 'child-c';
     childC.style.position = 'relative';
-    childC.style.zIndex = '40';
+    childC.style.zIndex = '80';
     wcWrap.appendChild(childC);
 
     document.body.append(isoWrap, containWrap, wcWrap);
@@ -685,7 +1164,7 @@ describe('layout-scan', () => {
     ]);
   });
 
-  it('findBrokenSticky reports overflow: auto / scroll ancestors scoping sticky', () => {
+  it('findBrokenSticky reports overflow: auto / scroll ancestors scoping sticky when zero scroll room exists', () => {
     const scrollBox = document.createElement('div');
     scrollBox.id = 'scroll-box';
     scrollBox.style.overflowY = 'auto';
@@ -727,7 +1206,90 @@ describe('layout-scan', () => {
     expect(both?.overflowPx).toBe(35);
   });
 
-  it('auditPageLayout collects buffered CLS entries and expectNoLayoutBugs fails when clsTotal exceeds maxCls', async () => {
+  it('auditPageLayout collects CLS via real PerformanceObserver (even when performance.getEntriesByType returns [])', async () => {
+    const shiftedEl = document.createElement('div');
+    shiftedEl.id = 'po-banner';
+    document.body.appendChild(shiftedEl);
+    mockRect(shiftedEl, { width: 300, height: 60 });
+
+    // Simulate real Chromium: getEntriesByType('layout-shift') ALWAYS returns []
+    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([]);
+
+    const disconnectSpy = vi.fn();
+    class RealLikePO {
+      static supportedEntryTypes = ['layout-shift'];
+      private readonly cb: (list: { getEntries: () => unknown[] }) => void;
+      constructor(cb: (list: { getEntries: () => unknown[] }) => void) {
+        this.cb = cb;
+      }
+      observe(opts: { type: string; buffered?: boolean }) {
+        expect(opts.type).toBe('layout-shift');
+        expect(opts.buffered).toBe(true);
+        // Deliver two session-separated shifts: 0.08 + 0.07 (same window = 0.15), and 0.04 later (>1s gap)
+        this.cb({
+          getEntries: () => [
+            {
+              name: 'layout-shift',
+              entryType: 'layout-shift',
+              startTime: 100,
+              duration: 0,
+              value: 0.08,
+              hadRecentInput: false,
+              sources: [
+                {
+                  node: shiftedEl,
+                  previousRect: { x: 0, y: 20, width: 300, height: 60 },
+                  currentRect: { x: 0, y: 70, width: 300, height: 60 },
+                },
+              ],
+            },
+            {
+              name: 'layout-shift',
+              entryType: 'layout-shift',
+              startTime: 500,
+              duration: 0,
+              value: 0.07,
+              hadRecentInput: false,
+              sources: [],
+            },
+            {
+              name: 'layout-shift',
+              entryType: 'layout-shift',
+              startTime: 2200,
+              duration: 0,
+              value: 0.04,
+              hadRecentInput: false,
+              sources: [],
+            },
+          ],
+        });
+      }
+      takeRecords() {
+        return [];
+      }
+      disconnect() {
+        disconnectSpy();
+      }
+    }
+
+    vi.stubGlobal('PerformanceObserver', RealLikePO);
+
+    const mockPage: PageLike = {
+      evaluate: async (fn, arg) => fn(arg as never),
+    };
+
+    const report = await auditPageLayout(mockPage);
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    expect(report.cls).toHaveLength(3);
+    expect(report.clsTotal).toBe(0.15);
+    expect(report.cls[0]?.sources[0]?.dy).toBe(50);
+
+    await expect(expectNoLayoutBugs(mockPage, { maxCls: 0.1 })).rejects.toThrow(
+      /## CLS[\s\S]*#po-banner/,
+    );
+  });
+
+  it('auditPageLayout falls back cleanly when PerformanceObserver is unavailable and expectNoLayoutBugs fails when clsTotal > maxCls', async () => {
     const shiftedEl = document.createElement('div');
     shiftedEl.id = 'cls-banner';
     document.body.appendChild(shiftedEl);
@@ -792,7 +1354,9 @@ describe('layout-scan', () => {
     const audited = await auditPageLayout(mockPage);
     expect(audited.overflow).toHaveLength(1);
 
-    await expect(expectNoLayoutBugs(mockPage)).rejects.toThrow(/## OVERFLOW[\s\S]*#ci-overflow-bug/);
+    await expect(expectNoLayoutBugs(mockPage)).rejects.toThrow(
+      /## OVERFLOW[\s\S]*#ci-overflow-bug/,
+    );
   });
 
   it('expectNoLayoutBugs respects failOn and maxCls overrides', async () => {
@@ -811,11 +1375,24 @@ describe('layout-scan', () => {
     expect(report.overflow).toHaveLength(1);
   });
 
-  it('CLI prints help, --ci, --snippet, --agent-prompt, --version, and rejects unknown flags', () => {
+  it('builds a self-contained browser CDP expression using CSS.escape', () => {
+    const expr = getBrowserAuditExpression({
+      overflowTolerance: 1,
+      minZIndexThreshold: 50,
+      maxDepth: 50,
+      waitForClsMs: 0,
+    });
+    expect(expr).toContain('createLayoutEngine');
+    expect(expr).toContain('CSS.escape');
+    expect(expr).toContain('"minZIndexThreshold":50');
+  });
+
+  it('CLI prints help, --ci, --snippet, --agent-prompt, --bookmarklet, --version, and rejects unknown flags', () => {
     const help = runCli(['--help']);
     expect(help.exitCode).toBe(0);
-    expect(help.output).toContain('layout-scan v0.1.0');
-    expect(help.output).toContain('--ci');
+    expect(help.output).toContain('layout-scan v0.2.0');
+    expect(help.output).toContain('check <url>');
+    expect(help.output).toContain('mcp');
 
     const ci = runCli(['--ci']);
     expect(ci.exitCode).toBe(0);
@@ -829,13 +1406,198 @@ describe('layout-scan', () => {
     expect(prompt.exitCode).toBe(0);
     expect(prompt.output).toContain('NEVER guess fixes');
 
+    const bookmarklet = runCli(['--bookmarklet']);
+    expect(bookmarklet.exitCode).toBe(0);
+    expect(bookmarklet.output.trim().startsWith('javascript:')).toBe(true);
+    expect(bookmarklet.output.trim()).not.toContain('\n');
+    expect(buildBookmarklet()).toContain('startLayoutScan');
+
     const version = runCli(['--version']);
     expect(version.exitCode).toBe(0);
-    expect(version.output.trim()).toBe('layout-scan v0.1.0');
+    expect(version.output.trim()).toBe('layout-scan v0.2.0');
 
     const bad = runCli(['--nope']);
     expect(bad.exitCode).toBe(1);
     expect(bad.output).toContain('Unknown option: --nope');
+  });
+
+  it('CLI detects execution through symlinks via fs.realpathSync', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-scan-symlink-'));
+    try {
+      const cliTarget = path.resolve(__dirname, '../cli.ts');
+      const symlinkPath = path.join(tmpDir, 'layout-scan');
+      fs.symlinkSync(cliTarget, symlinkPath);
+
+      expect(isDirectCliExecution(symlinkPath, false)).toBe(true);
+      expect(isDirectCliExecution('/nonexistent/vitest.mjs', false)).toBe(false);
+
+      // If dist/cli.cjs is built, verify real symlinked binary execution prints version
+      const distCli = path.resolve(__dirname, '../../dist/cli.cjs');
+      if (fs.existsSync(distCli)) {
+        const binLink = path.join(tmpDir, 'layout-scan-bin');
+        fs.symlinkSync(distCli, binLink);
+        const stdout = execFileSync(process.execPath, [binLink, '--version'], {
+          encoding: 'utf8',
+        });
+        expect(stdout.trim()).toBe('layout-scan v0.2.0');
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('CLI check <url> parses flags, formats agent/JSON reports, and exits 1 on layout bugs', async () => {
+    const cleanReport: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 1,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0,
+      cls: [],
+      overflow: [],
+      sticky: [],
+      stacking: [],
+      totalIssues: 0,
+    };
+
+    const bugReport: LayoutReport = {
+      ...cleanReport,
+      overflow: [
+        {
+          type: 'overflow',
+          selector: '#bad-table',
+          overflowPx: 42,
+          direction: 'right',
+          rect: { left: 0, right: 417, width: 417 },
+          viewportWidth: 375,
+          message: 'Overflows',
+          suggestedFix: 'Constrain #bad-table.',
+        },
+      ],
+      totalIssues: 1,
+    };
+
+    const okRes = await runCliAsync(['check', 'http://localhost:3000', '--mobile'], {
+      auditUrl: async (opts) => {
+        expect(opts.viewports).toHaveLength(1);
+        expect(opts.viewports?.[0]?.name).toBe('mobile');
+        return { url: opts.url, passed: true, maxCls: 0.1, reports: [cleanReport] };
+      },
+    });
+    expect(okRes.exitCode).toBe(0);
+    expect(okRes.output).toContain('No layout bugs detected.');
+
+    const failJsonRes = await runCliAsync(
+      ['check', 'http://localhost:3000', '--desktop', '--max-cls', '0.05', '--json'],
+      {
+        auditUrl: async (opts) => {
+          expect(opts.viewports?.[0]?.name).toBe('desktop');
+          expect(opts.maxCls).toBe(0.05);
+          return { url: opts.url, passed: false, maxCls: 0.05, reports: [bugReport] };
+        },
+      },
+    );
+    expect(failJsonRes.exitCode).toBe(1);
+    const parsed = JSON.parse(failJsonRes.output) as LayoutReport;
+    expect(parsed.overflow[0]?.selector).toBe('#bad-table');
+
+    const missingUrl = await runCliAsync(['check']);
+    expect(missingUrl.exitCode).toBe(1);
+    expect(missingUrl.output).toContain('Missing target URL');
+  });
+
+  it('CLI mcp JSON-RPC 2.0 server handles initialize, notifications, tools/list, tools/call, and stdio streaming', async () => {
+    const init = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26' },
+    });
+    expect(init?.result).toMatchObject({
+      protocolVersion: '2025-03-26',
+      serverInfo: { name: 'layout-scan', version: '0.2.0' },
+    });
+
+    const notif = await handleMcpMessage({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    });
+    expect(notif).toBeNull();
+
+    const list = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+    });
+    const tools = (list?.result as { tools: Array<{ name: string }> }).tools;
+    expect(tools.map((t) => t.name)).toEqual(['audit_url', 'get_ci_guard']);
+
+    const ciGuard = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'get_ci_guard',
+        arguments: { targetUrl: 'http://localhost:4321', maxCls: 0.05, mode: 'playwright' },
+      },
+    });
+    const ciText = (ciGuard?.result as { content: Array<{ text: string }> }).content[0]?.text;
+    expect(ciText).toContain('http://localhost:4321');
+    expect(ciText).toContain('maxCls: 0.05');
+
+    const auditCall = await handleMcpMessage(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'audit_url',
+          arguments: { url: 'http://localhost:3000', viewport: 'mobile' },
+        },
+      },
+      {
+        auditUrl: async (opts) => ({
+          url: opts.url,
+          passed: true,
+          maxCls: 0.1,
+          reports: [
+            {
+              url: opts.url,
+              timestamp: 1,
+              viewport: { width: 375, height: 812 },
+              clsTotal: 0,
+              cls: [],
+              overflow: [],
+              sticky: [],
+              stacking: [],
+              totalIssues: 0,
+            },
+          ],
+        }),
+      },
+    );
+    expect((auditCall?.result as { isError: boolean }).isError).toBe(false);
+    expect(
+      (auditCall?.result as { content: Array<{ text: string }> }).content[0]?.text,
+    ).toContain('Status: PASS');
+
+    // Real stdio framing test over PassThrough streams
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const chunks: string[] = [];
+    stdout.on('data', (chunk: Buffer) => chunks.push(chunk.toString('utf8')));
+
+    startMcpStdioServer(stdin, stdout);
+    stdin.write('{"jsonrpc":"2.0","id":10,"method":"ping"}\n');
+    stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    stdin.write('{"jsonrpc":"2.0","id":11,"method":"unknown/method"}\n');
+    stdin.end();
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const lines = chunks.join('').trim().split('\n').map((l) => JSON.parse(l) as { id: number; error?: { code: number } });
+    expect(lines).toHaveLength(2);
+    expect(lines[0]?.id).toBe(10);
+    expect(lines[1]?.id).toBe(11);
+    expect(lines[1]?.error?.code).toBe(-32601);
   });
 
   it('is 100% SSR-safe when window and document are undefined', () => {

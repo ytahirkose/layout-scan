@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>layout-scan v0.2.0 — CSS Nightmare Playground</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1120;
+        --panel: #111827;
+        --border: #1e293b;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --danger: #f87171;
+        --warn: #fbbf24;
+        --purple: #c084fc;
+        --ok: #4ade80;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+        padding-bottom: 140px;
+      }
+      .shell {
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 24px 16px 80px;
+      }
+      .hero {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 20px;
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(168, 85, 247, 0.12));
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        border-radius: 14px;
+        margin-bottom: 24px;
+      }
+      .hero h1 {
+        margin: 0 0 6px;
+        font-size: 24px;
+        letter-spacing: -0.02em;
+      }
+      .hero p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .controls {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 12px;
+        margin-bottom: 24px;
+      }
+      .toggle-card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .toggle-card h3 {
+        margin: 0;
+        font-size: 14px;
+      }
+      .toggle-card p {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+        flex: 1;
+      }
+      .btn {
+        appearance: none;
+        border: 1px solid #334155;
+        background: #1e293b;
+        color: var(--text);
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: left;
+      }
+      .btn:hover { background: #334155; }
+      .btn-bug {
+        border-color: rgba(248, 113, 113, 0.55);
+        background: rgba(239, 68, 68, 0.16);
+        color: #fecaca;
+      }
+      .btn-ok {
+        border-color: rgba(74, 222, 128, 0.45);
+        background: rgba(34, 197, 94, 0.14);
+        color: #bbf7d0;
+      }
+      .grid {
+        display: grid;
+        gap: 20px;
+      }
+      .arena {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px;
+        position: relative;
+      }
+      .arena h2 {
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+      .arena-sub {
+        margin: 0 0 14px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* 1. Trapped z-index scenario */
+      .stack-stage {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        min-height: 150px;
+      }
+      .trapping-card {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 14px;
+        position: relative;
+      }
+      .trapping-card.is-broken {
+        transform: translateZ(0);
+        backdrop-filter: blur(8px);
+      }
+      .dropdown-popover {
+        position: absolute;
+        top: 56px;
+        left: 24px;
+        width: 240px;
+        padding: 12px;
+        border-radius: 8px;
+        background: #4c1d95;
+        border: 1px solid #a855f7;
+        color: #f5f3ff;
+        z-index: 9999;
+        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+      }
+      .sibling-navbar {
+        position: relative;
+        z-index: 10;
+        background: #0f172a;
+        border: 1px solid #475569;
+        border-radius: 10px;
+        padding: 16px;
+      }
+
+      /* 2. Broken sticky scenario */
+      .sticky-ancestor {
+        border: 1px solid #334155;
+        border-radius: 10px;
+        background: #0f172a;
+        height: 190px;
+      }
+      .sticky-ancestor.is-broken {
+        overflow: hidden;
+      }
+      .sticky-ancestor.is-fixed {
+        overflow: clip;
+      }
+      .sticky-bar {
+        position: sticky;
+        top: 0;
+        background: #92400e;
+        border-bottom: 1px solid #f59e0b;
+        padding: 10px 14px;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .sticky-filler {
+        padding: 14px;
+        height: 460px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      /* 3. Overflow scenario */
+      .pricing-table {
+        width: 100%;
+        border-collapse: collapse;
+        background: #0f172a;
+        border: 1px solid #334155;
+      }
+      .pricing-table.is-broken {
+        width: 1550px;
+      }
+      .pricing-table th,
+      .pricing-table td {
+        padding: 10px 14px;
+        border: 1px solid #1e293b;
+        text-align: left;
+        font-size: 13px;
+      }
+
+      /* 4. Dynamic CLS scenario */
+      .cls-stage {
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 14px;
+        background: #0f172a;
+      }
+      .cls-slot-reserved {
+        min-height: 74px;
+      }
+      .cls-banner {
+        background: #0369a1;
+        border: 1px solid #38bdf8;
+        border-radius: 8px;
+        padding: 14px;
+        margin-bottom: 10px;
+        font-weight: 600;
+      }
+      .cls-cta {
+        background: #1e293b;
+        border: 1px solid #475569;
+        border-radius: 8px;
+        padding: 14px;
+      }
+
+      .agent-box {
+        background: #020617;
+        border: 1px solid #1e293b;
+        border-radius: 12px;
+        padding: 14px;
+        margin-top: 24px;
+      }
+      .agent-box pre {
+        margin: 8px 0 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 12px;
+        color: #bae6fd;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <section class="hero" data-layout-scan-ignore="true">
+        <div>
+          <h1>layout-scan — CSS Nightmare Playground</h1>
+          <p>
+            Toggle real CSS geometry bugs below and watch the Shadow DOM HUD diagnose root causes live.
+            Press <code>Alt+Shift+L</code> to minimize/expand the HUD or click <strong>Z-Index Inspect</strong>.
+          </p>
+        </div>
+        <button id="btn-fix-all" class="btn btn-ok" type="button">Fix All Bugs</button>
+      </section>
+
+      <section class="controls" data-layout-scan-ignore="true">
+        <div class="toggle-card">
+          <h3>1. Trapped Z-Index</h3>
+          <p><code>transform: translateZ(0)</code> traps a <code>z-index: 9999</code> popover behind a <code>z-index: 10</code> sibling.</p>
+          <button id="toggle-zindex" class="btn btn-bug" type="button">Bug: Active (Trapped)</button>
+        </div>
+        <div class="toggle-card">
+          <h3>2. Broken Sticky</h3>
+          <p>Ancestor <code>overflow: hidden</code> breaks sticky; switching to <code>overflow: clip</code> fixes it cleanly.</p>
+          <button id="toggle-sticky" class="btn btn-bug" type="button">Bug: Active (overflow: hidden)</button>
+        </div>
+        <div class="toggle-card">
+          <h3>3. Viewport Overflow</h3>
+          <p>An unclipped <code>1550px</code> table blows out the viewport width instead of constraining or scrolling.</p>
+          <button id="toggle-overflow" class="btn btn-bug" type="button">Bug: Active (1550px table)</button>
+        </div>
+        <div class="toggle-card">
+          <h3>4. Dynamic CLS Shift</h3>
+          <p>Injects an async promo banner pushing down the CTA (use reserved slot to eliminate CLS).</p>
+          <button id="trigger-cls" class="btn btn-bug" type="button">Inject Async Banner (CLS)</button>
+          <button id="toggle-cls-reserve" class="btn" type="button">Mode: Unreserved (Causes CLS)</button>
+        </div>
+      </section>
+
+      <div class="grid">
+        <section class="arena">
+          <h2>Scenario 1: Trapped Z-Index Stacking Context</h2>
+          <p class="arena-sub">Inspect <code>#trapped-popover</code> with Z-Index Inspect to see the dual-highlight connector.</p>
+          <div class="stack-stage">
+            <div id="trapping-card" class="trapping-card is-broken">
+              <strong>Feature Card</strong>
+              <div id="trapped-popover" class="dropdown-popover">
+                Popover (z-index: 9999)
+              </div>
+            </div>
+            <div id="sibling-navbar" class="sibling-navbar">
+              Sibling Panel (z-index: 10)
+            </div>
+          </div>
+        </section>
+
+        <section class="arena">
+          <h2>Scenario 2: Broken <code>position: sticky</code></h2>
+          <p class="arena-sub">Compare <code>overflow: hidden</code> vs CSS <code>overflow: clip</code>.</p>
+          <div id="sticky-ancestor" class="sticky-ancestor is-broken">
+            <header id="demo-sticky-bar" class="sticky-bar">Sticky Toolbar (top: 0)</header>
+            <div class="sticky-filler">
+              Long article content beneath the sticky toolbar. When ancestor uses <code>overflow: hidden</code>, sticky breaks.
+            </div>
+          </div>
+        </section>
+
+        <section class="arena">
+          <h2>Scenario 3: Mobile / Viewport Horizontal Overflow</h2>
+          <p class="arena-sub">Unclipped wide table extending beyond viewport right boundary.</p>
+          <table id="demo-pricing-table" class="pricing-table is-broken">
+            <thead>
+              <tr>
+                <th>Plan</th>
+                <th>Seats</th>
+                <th>Bandwidth</th>
+                <th>Compliance</th>
+                <th>Support SLA</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Pro</td>
+                <td>25</td>
+                <td>10 TB</td>
+                <td>SOC 2 Type II</td>
+                <td>15 min response</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="arena">
+          <h2>Scenario 4: Cumulative Layout Shift (CLS)</h2>
+          <p class="arena-sub">Click "Inject Async Banner" to trigger a live <code>layout-shift</code> entry with ghost box &amp; arrowhead.</p>
+          <div class="cls-stage">
+            <div id="cls-banner-slot"></div>
+            <div id="demo-cls-cta" class="cls-cta">Primary Checkout CTA (shifts when banner injects!)</div>
+          </div>
+        </section>
+      </div>
+
+      <section class="agent-box" data-layout-scan-ignore="true">
+        <strong>Live <code>formatForAgent(report)</code> Output</strong>
+        <pre id="agent-output">Initializing layout-scan...</pre>
+      </section>
+    </main>
+
+    <script type="module">
+      let api;
+      try {
+        api = await import('../dist/index.js');
+      } catch {
+        api = await import('https://esm.sh/layout-scan@0.2.0');
+      }
+
+      const { startLayoutScan, formatForAgent } = api;
+      const outputEl = document.getElementById('agent-output');
+      let latestStop = null;
+
+      const mountScanner = () => {
+        latestStop?.();
+        latestStop = startLayoutScan({
+          onReport(report) {
+            outputEl.textContent = formatForAgent(report);
+          },
+          onClsShift(_shift, report) {
+            outputEl.textContent = formatForAgent(report);
+          },
+        });
+      };
+
+      const rescan = () => {
+        // Trigger HUD rescan via clean restart or resize event; remount keeps state crystal clear
+        const shadowBtn = document
+          .getElementById('layout-scan-hud-root')
+          ?.shadowRoot?.querySelector('button.ls-btn:not(.ls-btn-primary)');
+        // Specifically click Rescan button if present
+        const buttons = Array.from(
+          document.getElementById('layout-scan-hud-root')?.shadowRoot?.querySelectorAll('button') ?? [],
+        );
+        const rescanBtn = buttons.find((b) => b.textContent === 'Rescan');
+        if (rescanBtn) {
+          rescanBtn.click();
+        } else {
+          void shadowBtn;
+          mountScanner();
+        }
+      };
+
+      mountScanner();
+
+      let zIndexBroken = true;
+      let stickyBroken = true;
+      let overflowBroken = true;
+      let clsReserved = false;
+
+      const zBtn = document.getElementById('toggle-zindex');
+      const sBtn = document.getElementById('toggle-sticky');
+      const oBtn = document.getElementById('toggle-overflow');
+      const clsReserveBtn = document.getElementById('toggle-cls-reserve');
+      const clsTriggerBtn = document.getElementById('trigger-cls');
+      const fixAllBtn = document.getElementById('btn-fix-all');
+
+      const syncUi = () => {
+        const card = document.getElementById('trapping-card');
+        card.classList.toggle('is-broken', zIndexBroken);
+        zBtn.textContent = zIndexBroken ? 'Bug: Active (Trapped)' : 'Fixed: No Transform Trap';
+        zBtn.className = `btn ${zIndexBroken ? 'btn-bug' : 'btn-ok'}`;
+
+        const stickyAnc = document.getElementById('sticky-ancestor');
+        stickyAnc.classList.toggle('is-broken', stickyBroken);
+        stickyAnc.classList.toggle('is-fixed', !stickyBroken);
+        sBtn.textContent = stickyBroken
+          ? 'Bug: Active (overflow: hidden)'
+          : 'Fixed: overflow: clip';
+        sBtn.className = `btn ${stickyBroken ? 'btn-bug' : 'btn-ok'}`;
+
+        const table = document.getElementById('demo-pricing-table');
+        table.classList.toggle('is-broken', overflowBroken);
+        oBtn.textContent = overflowBroken
+          ? 'Bug: Active (1550px table)'
+          : 'Fixed: width: 100%';
+        oBtn.className = `btn ${overflowBroken ? 'btn-bug' : 'btn-ok'}`;
+
+        const slot = document.getElementById('cls-banner-slot');
+        slot.classList.toggle('cls-slot-reserved', clsReserved);
+        clsReserveBtn.textContent = clsReserved
+          ? 'Mode: Reserved 74px Skeleton'
+          : 'Mode: Unreserved (Causes CLS)';
+      };
+
+      zBtn.addEventListener('click', () => {
+        zIndexBroken = !zIndexBroken;
+        syncUi();
+        rescan();
+      });
+
+      sBtn.addEventListener('click', () => {
+        stickyBroken = !stickyBroken;
+        syncUi();
+        rescan();
+      });
+
+      oBtn.addEventListener('click', () => {
+        overflowBroken = !overflowBroken;
+        syncUi();
+        rescan();
+      });
+
+      clsReserveBtn.addEventListener('click', () => {
+        clsReserved = !clsReserved;
+        syncUi();
+      });
+
+      clsTriggerBtn.addEventListener('click', () => {
+        const slot = document.getElementById('cls-banner-slot');
+        slot.replaceChildren();
+        setTimeout(() => {
+          const banner = document.createElement('div');
+          banner.className = 'cls-banner';
+          banner.textContent = 'Flash Sale: 40% off Pro Plan (Injected Async!)';
+          slot.appendChild(banner);
+        }, 120);
+      });
+
+      fixAllBtn.addEventListener('click', () => {
+        zIndexBroken = false;
+        stickyBroken = false;
+        overflowBroken = false;
+        clsReserved = true;
+        document.getElementById('cls-banner-slot').replaceChildren();
+        syncUi();
+        rescan();
+      });
+    </script>
+  </body>
+</html>
