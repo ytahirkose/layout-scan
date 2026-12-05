@@ -1,0 +1,156 @@
+# layout-scan Guide & Reference
+
+Complete guide for **`layout-scan` v1.0.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+
+- **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
+- **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
+
+---
+
+## Feature Matrix & Detection Rules
+
+| Bug Class | What `layout-scan` Detects | Root-Cause Output |
+| :--- | :--- | :--- |
+| **Trapped `z-index` & `fixed`** | All 15+ W3C stacking-context triggers (`transform`, `translate`, `scale`, `rotate`, `opacity < 1`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `view-transition-name`, `isolation: isolate`, `mix-blend-mode`, `contain`, `will-change`, `container-type`, `transform-style: preserve-3d`, flex/grid child + `z-index`, positioned + `z-index`, `fixed`/`sticky`); exempts `:modal`/`:popover-open` top-layer & root `#__next`/`#root`/`#app`/`[data-radix-portal]`/`[data-overlay-container]` `isolation: isolate`; always flags `position: fixed` captured by `transform`/`filter`/etc. (`severity: 'high'`) | Exact trapping ancestor selector (with `:nth-of-type(N)` sibling disambiguation), triggering CSS property, full stacking chain, React 19 `_debugStack` / React 18 `_debugSource` `<Component> (file:line)` |
+| **Broken `position: sticky`** | Ancestor `overflow: hidden`, non-scrolling `auto`/`scroll` containers on the active sticky axis, missing inset (`top`/`bottom`/`left`/`right` all `auto`), and axis-aware parent `no-scroll-room` (properly allows `overflow: clip` and genuinely scrollable `auto`/`scroll` containers) | Blocking ancestor selector + accurate `hidden` -> `clip` remediation |
+| **Horizontal Overflow** | Visible elements exceeding viewport bounds (accounting for `window.scrollX`), excluding clipped ancestors and `<html style="overflow-x: hidden|clip">`, and deduplicating ancestor/descendant spam | Exact root culprit selector, `+Npx` overflow delta, direction (`left`/`right`/`both`), React source |
+| **CLS Layout Shifts** | Real Chromium `PerformanceObserver({ type: 'layout-shift', buffered: true })` with CWV **max session window** scoring (1s gap / 5s max window), filtering `hadRecentInput: true` | Session CLS score, `dx`/`dy` vector arrows with ghost pre-shift outline, shifted selector, React source |
+
+---
+
+## Live CLI URL Audit (`layout-scan check`)
+
+Audit any local dev server or staging URL directly from your terminal or CI without adding `layout-scan` to the app bundle:
+
+```bash
+npx layout-scan check http://localhost:3000
+npx layout-scan check http://localhost:3000 --mobile --max-cls 0.05
+npx layout-scan check https://example.com --desktop --json
+```
+
+- Automatically tries project-installed `playwright` / `playwright-core`, or launches local Chrome / Chromium / Edge headless via zero-dependency Node CDP (`fetch` + `WebSocket`).
+- Audits `375x812` (mobile) and `1280x800` (desktop) by default, prints `formatForAgent(report)` (or `--json`), and exits `1` on layout regressions.
+
+### All CLI Commands & Flags
+
+```bash
+npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json]
+npx layout-scan mcp             # Start stdio MCP server
+npx layout-scan --snippet       # Print 1-line dev setup
+npx layout-scan --ci            # Print Playwright CI guard template
+npx layout-scan --agent-prompt  # Print AI coding agent instructions
+npx layout-scan --bookmarklet   # Print single-line browser bookmarklet URL
+npx layout-scan --version       # Print version
+npx layout-scan --help          # Show all CLI flags
+```
+
+---
+
+## Zero-Dependency MCP Server (`layout-scan mcp`)
+
+Connect Claude Code, Cursor, or Codex directly via stdio JSON-RPC 2.0:
+
+```bash
+claude mcp add layout-scan -- npx -y layout-scan mcp
+```
+
+Exposes two MCP tools:
+- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both', maxCls?: 0.1, waitForClsMs?: 250 })`: Audits a URL and returns structured root-cause diagnostics.
+- `get_ci_guard({ targetUrl?: 'http://localhost:3000', maxCls?: 0.1, mode?: 'playwright' | 'snippet' | 'agent-prompt' })`: Returns a tailored Playwright CI guard, dev HUD snippet, or agent prompt.
+
+---
+
+## Playwright / Puppeteer CI Guard (`layout-scan/playwright`)
+
+Fail CI automatically on CSS layout regressions — **zero target-app bundle required**:
+
+```ts
+import { test } from '@playwright/test';
+import { expectNoLayoutBugs } from 'layout-scan/playwright';
+
+test('checkout page has zero CSS layout bugs on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('http://localhost:3000/checkout', { waitUntil: 'networkidle' });
+
+  await expectNoLayoutBugs(page, {
+    maxCls: 0.1,
+    waitForClsMs: 250,
+    failOn: { overflow: true, sticky: true, stacking: true, cls: true },
+  });
+});
+```
+
+Use `auditPageLayout(page, options)` to inspect the raw `LayoutReport` without throwing.
+
+---
+
+## Interactive Shadow DOM HUD & Shortcuts
+
+`startLayoutScan()` mounts an isolated Shadow DOM HUD (`#layout-scan-hud-root` with `data-layout-scan-ignore="true"`) featuring:
+- **Minimize / Expand Shortcut**: Press `Alt+Shift+L` to toggle minimize-to-pill / expand the HUD.
+- **Z-Index Inspect**: Live hover crosshair preview -> click to lock dual-highlight SVG connector (trapped element in purple -> trapping ancestor in amber) -> `Escape` to cancel.
+- **CLS Visualization**: SVG `<marker>` arrowheads, dashed ghost `previousRect` outlines, and `dx`/`dy` badges (`rAF`-throttled).
+- **`WeakRef<Element>` Target Locking**: Passive `scroll` (`capture: true`) and `rAF` highlight repositioning.
+- **1-Click Copy for Agent**: `navigator.clipboard.writeText` with `document.execCommand('copy')` fallback.
+
+### Example `formatForAgent(report)` Output
+
+```text
+[layout-scan] https://localhost:3000/pricing — 4 issue(s) (CLS: 0.142, Overflow: 1, Sticky: 1, Stacking: 1) | viewport 375x812
+
+## CLS
+- score=0.1420 at 640ms | #hero-cta [dx=0px, dy=72px] | React: <HeroCta> (src/components/Hero.tsx:19)
+  fix: Reserve explicit width/height or min-height above #hero-cta before content/images load.
+
+## OVERFLOW
+- #pricing-table | +48px (right, rect.right=423 > 375) | React: <PricingTable> (src/components/PricingTable.tsx:42)
+  fix: Constrain width (max-width: 100%, min-width: 0 on flex/grid item) or fix horizontal offset on #pricing-table.
+
+## BROKEN STICKY
+- #toc-sidebar | reason=ancestor-overflow | blocker: #app-shell (overflow: hidden)
+  fix: Replace overflow: hidden with overflow: clip (if only clipping visuals) or remove overflow from #app-shell.
+
+## TRAPPED Z-INDEX
+- [HIGH] #plan-popover (z-index: 9999) | trapped by #feature-card (transform: translateY(0px), z-index: auto)
+  fix: Portal this fixed element to document.body, or remove transform: translateY(0px) from #feature-card (which captures fixed positioning).
+```
+
+---
+
+## shadcn v4 Registry Block (`<LayoutScanDev />`)
+
+Install via [`registry/layout-scan-dev.json`](https://github.com/ytahirkose/layout-scan/blob/main/registry/layout-scan-dev.json) or copy into Next.js / React (`'use client'`):
+
+```tsx
+import { LayoutScanDev } from '@/components/layout-scan-dev';
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html>
+      <body>
+        {children}
+        <LayoutScanDev />
+      </body>
+    </html>
+  );
+}
+```
+
+---
+
+## Complete API Reference
+
+- `scanLayout(options?)`: Synchronous single-pass audit returning a `LayoutReport` (`WeakMap`-cached, SSR-safe).
+- `startLayoutScan(options?)`: Mounts Shadow DOM HUD, observes CLS, watches resize, returns cleanup `() => void`.
+- `stopLayoutScan()`: Tears down active HUD and observers.
+- `diagnoseStackingContext(el)`: Traces an element's stacking-context ancestor chain and `trappedBy` culprit.
+- `findTrappedZIndexElements(root?, maxDepth?, minZIndexThreshold?)`: Default `minZIndexThreshold = 50`; always flags captured `position: fixed`.
+- `findBrokenSticky(root?, maxDepth?)`
+- `findOverflowElements(root?, tolerance?, maxDepth?)`
+- `observeLayoutShifts(onShift)` / `computeClsScore(entries)`
+- `extractReactSource(el)`: Parses React 19 `_debugStack?.stack` first, falling back to React 18 `_debugSource`.
+- `getSelectorPath(el)`: Generates `CSS.escape`-safe selectors with `:nth-of-type(N)` sibling disambiguation.
+- `formatForAgent(report)`: Formats issues into compact agent-ready Markdown.
+- `layout-scan/playwright`: `auditPageLayout(page, options?)`, `expectNoLayoutBugs(page, options?)`.
+
+`layout-scan` is **100% SSR-safe** — importing or calling `scanLayout()` / `startLayoutScan()` in Node/Next.js/Remix SSR environments safely no-ops without throwing.

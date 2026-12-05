@@ -1,6 +1,9 @@
-# layout-scan
+# layout-scan (v1.0.0)
 
 > Zero-dependency CSS geometry & layout bug diagnostic library (`react-scan` for CSS bugs).
+
+- Live Demo: https://ytahirkose.github.io/layout-scan/
+- Full Guide: https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md
 
 ## Exports
 - `layout-scan`:

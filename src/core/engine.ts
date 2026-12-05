@@ -200,6 +200,16 @@ export function createLayoutEngine() {
     return ident.replace(/([^\w-])/g, '\\$1');
   };
 
+  const getClassPrefix = (node: Element): string[] => {
+    const rawClass =
+      typeof node.className === 'string'
+        ? node.className
+        : typeof node.getAttribute === 'function'
+          ? node.getAttribute('class') ?? ''
+          : '';
+    return rawClass.trim().split(/\s+/).filter(Boolean).slice(0, 2);
+  };
+
   const getSelectorPath = (el: Element | null | undefined): string => {
     if (!el) return 'unknown';
 
@@ -216,18 +226,28 @@ export function createLayoutEngine() {
       }
 
       let segment = tag;
-      const classList =
-        typeof current.className === 'string'
-          ? current.className.trim().split(/\s+/).filter(Boolean).slice(0, 2)
-          : [];
+      const classList = getClassPrefix(current);
 
       if (classList.length > 0) {
         segment += classList.map((cls) => `.${escapeSelectorIdent(cls)}`).join('');
-      } else if (current.parentElement && tag !== 'html' && tag !== 'body') {
+      }
+
+      if (current.parentElement && tag !== 'html' && tag !== 'body') {
         const sameTagSiblings = Array.from(current.parentElement.children).filter(
           (child) => child.tagName === current?.tagName,
         );
-        if (sameTagSiblings.length > 1) {
+        const hasDuplicateSiblingSegment =
+          classList.length === 0
+            ? sameTagSiblings.length > 1
+            : sameTagSiblings.filter((child) => {
+                const siblingClasses = getClassPrefix(child);
+                return (
+                  siblingClasses.length === classList.length &&
+                  siblingClasses.every((cls, idx) => cls === classList[idx])
+                );
+              }).length > 1;
+
+        if (hasDuplicateSiblingSegment) {
           const index = sameTagSiblings.indexOf(current) + 1;
           segment += `:nth-of-type(${index})`;
         }

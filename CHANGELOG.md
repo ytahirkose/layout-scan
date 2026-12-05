@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-05
+
+### Added
+- **Unique Sibling Selector Disambiguation (`getSelectorPath`)**: Appends `:nth-of-type(N)` whenever sibling elements share the same tag and first two class names (e.g. `section.arena:nth-of-type(1)`..`section.arena:nth-of-type(4)`), ensuring `formatForAgent(report)` never emits ambiguous identical selectors.
+- **Documentation & Live Playground**: Added [`docs/GUIDE.md`](https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md), slimmed `README.md`, and upgraded `demo/index.html` with `v1.0.0` homepage (`https://ytahirkose.github.io/layout-scan/`).
+
+### Fixed
+- **Playground Scenario 1/3/4 Polish (`demo/index.html`)**: Isolated Scenario 3's overflowing table from Scenario 1/2/4 via `min-width: 0; overflow-x: clip`, positioned Scenario 1's `z-index: 9999` popover directly over `#sibling-navbar` (`right: -120px`) to visibly demonstrate stacking traps, placed an inline **Inject Async Banner (CLS)** trigger + `650ms` delay inside Scenario 4 to clear Chromium's 500ms `hadRecentInput` window for real `> 0.1` CLS shifts, and added `padding-bottom: 150px` on `.shell` so the HUD never obscures content.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

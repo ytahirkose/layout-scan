@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>layout-scan v0.2.0 — CSS Nightmare Playground</title>
+    <title>layout-scan v1.0.0 — CSS Nightmare Playground</title>
     <style>
       :root {
         color-scheme: dark;
@@ -25,12 +25,11 @@
         background: var(--bg);
         color: var(--text);
         line-height: 1.5;
-        padding-bottom: 140px;
       }
       .shell {
         max-width: 980px;
         margin: 0 auto;
-        padding: 24px 16px 80px;
+        padding: 24px 16px 150px;
       }
       .hero {
         display: flex;
@@ -44,10 +43,25 @@
         border-radius: 14px;
         margin-bottom: 24px;
       }
+      .hero-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 6px;
+      }
       .hero h1 {
-        margin: 0 0 6px;
+        margin: 0;
         font-size: 24px;
         letter-spacing: -0.02em;
+      }
+      .version-pill {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: var(--accent);
       }
       .hero p {
         margin: 0;
@@ -91,7 +105,11 @@
         cursor: pointer;
         text-align: left;
       }
-      .btn:hover { background: #334155; }
+      .btn:hover:not(:disabled) { background: #334155; }
+      .btn:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
       .btn-bug {
         border-color: rgba(248, 113, 113, 0.55);
         background: rgba(239, 68, 68, 0.16);
@@ -104,14 +122,20 @@
       }
       .grid {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 20px;
       }
       .arena {
+        min-width: 0;
         background: var(--panel);
         border: 1px solid var(--border);
         border-radius: 12px;
         padding: 18px;
         position: relative;
+      }
+      .arena[data-contained="true"] {
+        min-width: 0;
+        overflow-x: clip;
       }
       .arena h2 {
         margin: 0 0 8px;
@@ -126,9 +150,10 @@
       /* 1. Trapped z-index scenario */
       .stack-stage {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: 16px;
-        min-height: 150px;
+        min-height: 156px;
+        align-items: stretch;
       }
       .trapping-card {
         background: #1e293b;
@@ -143,16 +168,24 @@
       }
       .dropdown-popover {
         position: absolute;
-        top: 56px;
-        left: 24px;
-        width: 240px;
+        right: -120px;
+        top: 20px;
+        width: 220px;
         padding: 12px;
         border-radius: 8px;
-        background: #4c1d95;
-        border: 1px solid #a855f7;
+        background: #6d28d9;
+        border: 1px solid #c084fc;
         color: #f5f3ff;
         z-index: 9999;
-        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+        font-size: 13px;
+        font-weight: 600;
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+      }
+      @media (max-width: 560px) {
+        .dropdown-popover {
+          right: -64px;
+          width: 170px;
+        }
       }
       .sibling-navbar {
         position: relative;
@@ -161,6 +194,9 @@
         border: 1px solid #475569;
         border-radius: 10px;
         padding: 16px;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
       }
 
       /* 2. Broken sticky scenario */
@@ -211,28 +247,54 @@
       }
 
       /* 4. Dynamic CLS scenario */
+      .cls-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .cls-status {
+        font-size: 12px;
+        color: var(--accent);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
       .cls-stage {
         border: 1px solid #334155;
         border-radius: 10px;
         padding: 14px;
         background: #0f172a;
       }
+      .cls-banner-slot {
+        margin-bottom: 12px;
+      }
       .cls-slot-reserved {
-        min-height: 74px;
+        min-height: 220px;
+        border: 1px dashed rgba(74, 222, 128, 0.35);
+        border-radius: 8px;
       }
       .cls-banner {
-        background: #0369a1;
+        min-height: 220px;
+        background: linear-gradient(135deg, #0369a1, #1d4ed8);
         border: 1px solid #38bdf8;
         border-radius: 8px;
-        padding: 14px;
-        margin-bottom: 10px;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 6px;
         font-weight: 600;
       }
       .cls-cta {
+        min-height: 160px;
         background: #1e293b;
         border: 1px solid #475569;
         border-radius: 8px;
-        padding: 14px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 6px;
       }
 
       .agent-box {
@@ -255,7 +317,10 @@
     <main class="shell">
       <section class="hero" data-layout-scan-ignore="true">
         <div>
-          <h1>layout-scan — CSS Nightmare Playground</h1>
+          <div class="hero-title">
+            <h1>layout-scan — CSS Nightmare Playground</h1>
+            <span class="version-pill">v1.0.0</span>
+          </div>
           <p>
             Toggle real CSS geometry bugs below and watch the Shadow DOM HUD diagnose root causes live.
             Press <code>Alt+Shift+L</code> to minimize/expand the HUD or click <strong>Z-Index Inspect</strong>.
@@ -282,30 +347,37 @@
         </div>
         <div class="toggle-card">
           <h3>4. Dynamic CLS Shift</h3>
-          <p>Injects an async promo banner pushing down the CTA (use reserved slot to eliminate CLS).</p>
+          <p>Waits 650ms (clearing Chromium's 500ms input window) then injects an async promo banner pushing down the CTA.</p>
           <button id="trigger-cls" class="btn btn-bug" type="button">Inject Async Banner (CLS)</button>
           <button id="toggle-cls-reserve" class="btn" type="button">Mode: Unreserved (Causes CLS)</button>
         </div>
       </section>
 
       <div class="grid">
-        <section class="arena">
+        <section class="arena" data-contained="true">
           <h2>Scenario 1: Trapped Z-Index Stacking Context</h2>
-          <p class="arena-sub">Inspect <code>#trapped-popover</code> with Z-Index Inspect to see the dual-highlight connector.</p>
+          <p class="arena-sub">
+            Notice <code>#trapped-popover</code> (<code>z-index: 9999</code>) visibly sliding <strong>under</strong>
+            <code>#sibling-navbar</code> (<code>z-index: 10</code>) when trapped, then popping on top when fixed.
+          </p>
           <div class="stack-stage">
             <div id="trapping-card" class="trapping-card is-broken">
               <strong>Feature Card</strong>
+              <p style="margin: 6px 0 0; font-size: 12px; color: var(--muted);">
+                Has <code>transform: translateZ(0)</code> when broken.
+              </p>
               <div id="trapped-popover" class="dropdown-popover">
                 Popover (z-index: 9999)
               </div>
             </div>
             <div id="sibling-navbar" class="sibling-navbar">
-              Sibling Panel (z-index: 10)
+              <strong>Sibling Panel (z-index: 10)</strong>
+              <span style="font-size: 12px; color: var(--muted);">Overlaps popover while card is trapped</span>
             </div>
           </div>
         </section>
 
-        <section class="arena">
+        <section class="arena" data-contained="true">
           <h2>Scenario 2: Broken <code>position: sticky</code></h2>
           <p class="arena-sub">Compare <code>overflow: hidden</code> vs CSS <code>overflow: clip</code>.</p>
           <div id="sticky-ancestor" class="sticky-ancestor is-broken">
@@ -318,7 +390,7 @@
 
         <section class="arena">
           <h2>Scenario 3: Mobile / Viewport Horizontal Overflow</h2>
-          <p class="arena-sub">Unclipped wide table extending beyond viewport right boundary.</p>
+          <p class="arena-sub">Unclipped wide table extending beyond viewport right boundary (isolated from Cards 1, 2 &amp; 4).</p>
           <table id="demo-pricing-table" class="pricing-table is-broken">
             <thead>
               <tr>
@@ -341,12 +413,23 @@
           </table>
         </section>
 
-        <section class="arena">
+        <section class="arena" data-contained="true">
           <h2>Scenario 4: Cumulative Layout Shift (CLS)</h2>
-          <p class="arena-sub">Click "Inject Async Banner" to trigger a live <code>layout-shift</code> entry with ghost box &amp; arrowhead.</p>
+          <p class="arena-sub">
+            Click below to pause <code>650ms</code> (clearing Chrome's 500ms <code>hadRecentInput</code> window) and trigger a real non-input <code>layout-shift</code> (&gt; 0.1) with SVG ghost box &amp; displacement arrow.
+          </p>
+          <div class="cls-toolbar" data-layout-scan-ignore="true">
+            <button id="trigger-cls-inline" class="btn btn-bug" type="button">Inject Async Banner (CLS)</button>
+            <span id="cls-status" class="cls-status">Ready (650ms delay)</span>
+          </div>
           <div class="cls-stage">
-            <div id="cls-banner-slot"></div>
-            <div id="demo-cls-cta" class="cls-cta">Primary Checkout CTA (shifts when banner injects!)</div>
+            <div id="cls-banner-slot" class="cls-banner-slot"></div>
+            <div id="demo-cls-cta" class="cls-cta">
+              <strong>Primary Checkout CTA</strong>
+              <span style="font-size: 13px; color: var(--muted);">
+                Shifts downward when the async banner injects without a reserved slot!
+              </span>
+            </div>
           </div>
         </section>
       </div>
@@ -358,6 +441,29 @@
     </main>
 
     <script type="module">
+      function createInlineFallback() {
+        return {
+          startLayoutScan(opts = {}) {
+            const report = {
+              url: window.location.href,
+              timestamp: Date.now(),
+              viewport: { width: window.innerWidth, height: window.innerHeight },
+              clsTotal: 0,
+              cls: [],
+              overflow: [],
+              sticky: [],
+              stacking: [],
+              totalIssues: 0,
+            };
+            opts.onReport?.(report);
+            return () => {};
+          },
+          formatForAgent(report) {
+            return `[layout-scan fallback] ${report.url} — serve over HTTP for full Shadow DOM HUD & detectors.`;
+          },
+        };
+      }
+
       let api;
       try {
         api = await import('./dist/index.js');
@@ -365,7 +471,11 @@
         try {
           api = await import('../dist/index.js');
         } catch {
-          api = await import('https://esm.sh/layout-scan@0.2.0');
+          try {
+            api = await import('https://esm.sh/layout-scan@1.0.0');
+          } catch {
+            api = createInlineFallback();
+          }
         }
       }
 
@@ -386,11 +496,6 @@
       };
 
       const rescan = () => {
-        // Trigger HUD rescan via clean restart or resize event; remount keeps state crystal clear
-        const shadowBtn = document
-          .getElementById('layout-scan-hud-root')
-          ?.shadowRoot?.querySelector('button.ls-btn:not(.ls-btn-primary)');
-        // Specifically click Rescan button if present
         const buttons = Array.from(
           document.getElementById('layout-scan-hud-root')?.shadowRoot?.querySelectorAll('button') ?? [],
         );
@@ -398,7 +503,6 @@
         if (rescanBtn) {
           rescanBtn.click();
         } else {
-          void shadowBtn;
           mountScanner();
         }
       };
@@ -409,13 +513,21 @@
       let stickyBroken = true;
       let overflowBroken = true;
       let clsReserved = false;
+      let clsTimer = null;
 
       const zBtn = document.getElementById('toggle-zindex');
       const sBtn = document.getElementById('toggle-sticky');
       const oBtn = document.getElementById('toggle-overflow');
       const clsReserveBtn = document.getElementById('toggle-cls-reserve');
       const clsTriggerBtn = document.getElementById('trigger-cls');
+      const clsInlineBtn = document.getElementById('trigger-cls-inline');
+      const clsStatusEl = document.getElementById('cls-status');
       const fixAllBtn = document.getElementById('btn-fix-all');
+
+      const setClsButtonsDisabled = (disabled) => {
+        clsTriggerBtn.disabled = disabled;
+        clsInlineBtn.disabled = disabled;
+      };
 
       const syncUi = () => {
         const card = document.getElementById('trapping-card');
@@ -441,8 +553,32 @@
         const slot = document.getElementById('cls-banner-slot');
         slot.classList.toggle('cls-slot-reserved', clsReserved);
         clsReserveBtn.textContent = clsReserved
-          ? 'Mode: Reserved 74px Skeleton'
+          ? 'Mode: Reserved 220px Skeleton'
           : 'Mode: Unreserved (Causes CLS)';
+      };
+
+      const triggerAsyncClsBanner = () => {
+        if (clsTimer !== null) {
+          clearTimeout(clsTimer);
+          clsTimer = null;
+        }
+        const slot = document.getElementById('cls-banner-slot');
+        slot.replaceChildren();
+        setClsButtonsDisabled(true);
+        clsStatusEl.textContent = '650ms -> injecting...';
+
+        clsTimer = window.setTimeout(() => {
+          clsTimer = null;
+          const banner = document.createElement('div');
+          banner.className = 'cls-banner';
+          banner.innerHTML =
+            '<strong>Flash Sale: 40% off Pro Plan (Injected Async after 650ms!)</strong><span style="font-size:13px;font-weight:400;opacity:0.9;">Non-input layout shift clears Chromium\'s 500ms hadRecentInput window.</span>';
+          slot.appendChild(banner);
+          setClsButtonsDisabled(false);
+          clsStatusEl.textContent = clsReserved
+            ? 'Injected (0 CLS — reserved slot)'
+            : 'Injected (CLS recorded!)';
+        }, 650);
       };
 
       zBtn.addEventListener('click', () => {
@@ -468,23 +604,21 @@
         syncUi();
       });
 
-      clsTriggerBtn.addEventListener('click', () => {
-        const slot = document.getElementById('cls-banner-slot');
-        slot.replaceChildren();
-        setTimeout(() => {
-          const banner = document.createElement('div');
-          banner.className = 'cls-banner';
-          banner.textContent = 'Flash Sale: 40% off Pro Plan (Injected Async!)';
-          slot.appendChild(banner);
-        }, 120);
-      });
+      clsTriggerBtn.addEventListener('click', triggerAsyncClsBanner);
+      clsInlineBtn.addEventListener('click', triggerAsyncClsBanner);
 
       fixAllBtn.addEventListener('click', () => {
+        if (clsTimer !== null) {
+          clearTimeout(clsTimer);
+          clsTimer = null;
+          setClsButtonsDisabled(false);
+        }
         zIndexBroken = false;
         stickyBroken = false;
         overflowBroken = false;
         clsReserved = true;
         document.getElementById('cls-banner-slot').replaceChildren();
+        clsStatusEl.textContent = 'Ready (650ms delay, reserved slot)';
         syncUi();
         rescan();
       });

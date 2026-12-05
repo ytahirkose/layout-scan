@@ -1,6 +1,9 @@
-# layout-scan (v0.2.0) — Complete LLM & Agent Reference
+# layout-scan (v1.0.0) — Complete LLM & Agent Reference
 
 > Zero-dependency CSS geometry & layout bug diagnostic library (`react-scan` for CSS bugs).
+
+- Live Demo: https://ytahirkose.github.io/layout-scan/
+- Full Guide: https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md
 
 ## Package Entry Points (`package.json` exports)
 - `layout-scan`: Browser/SSR diagnostic API (`dist/index.js`, `dist/index.cjs`, `dist/index.d.ts`)

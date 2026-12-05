@@ -37,7 +37,8 @@ export function isVisibleElement(el: Element, style?: CSSStyleDeclaration | null
 }
 
 /**
- * Builds a readable, concise CSS selector path identifying the given element (using `CSS.escape`).
+ * Builds a readable, concise CSS selector path identifying the given element (using `CSS.escape`
+ * and `:nth-of-type(N)` disambiguation when sibling elements share the same tag and class prefix).
  */
 export function getSelectorPath(el: Element | null | undefined): string {
   return layoutEngine.getSelectorPath(el);
