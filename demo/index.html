@@ -360,9 +360,13 @@
     <script type="module">
       let api;
       try {
-        api = await import('../dist/index.js');
+        api = await import('./dist/index.js');
       } catch {
-        api = await import('https://esm.sh/layout-scan@0.2.0');
+        try {
+          api = await import('../dist/index.js');
+        } catch {
+          api = await import('https://esm.sh/layout-scan@0.2.0');
+        }
       }
 
       const { startLayoutScan, formatForAgent } = api;

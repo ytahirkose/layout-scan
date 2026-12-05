@@ -3,9 +3,12 @@
 > **The `react-scan` for CSS Geometry Nightmares — built for humans & AI coding agents.**
 
 [![npm version](https://img.shields.io/npm/v/layout-scan.svg)](https://www.npmjs.com/package/layout-scan)
+[![Live Demo](https://img.shields.io/badge/demo-live-0EA5E9.svg)](https://ytahirkose.github.io/layout-scan/)
 [![zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](./package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+
+**[Try the Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 
 ```bash
 npm i -D layout-scan
