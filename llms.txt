@@ -1,4 +1,4 @@
-# layout-scan (v1.0.0)
+# layout-scan (v1.1.0)
 
 > Zero-dependency CSS geometry & layout bug diagnostic library (`react-scan` for CSS bugs).
 
@@ -18,9 +18,12 @@
   - `computeClsScore(entries) => number`
   - `extractReactSource(el) => ReactSourceInfo | undefined`
   - `formatForAgent(report) => string`
+  - `formatGitHubPrComment(reports, options?) => string`
 - `layout-scan/playwright`:
   - `auditPageLayout(page, options?) => Promise<LayoutReport>`
   - `expectNoLayoutBugs(page, options?) => Promise<LayoutReport>`
+  - `captureAnnotatedScreenshot(page, report, outputPath?, options?) => Promise<Uint8Array | null>`
+  - `formatGitHubPrComment(reports, options?) => string`
 
 ## Options & Defaults
 - `LayoutScanOptions`:
@@ -52,7 +55,7 @@
 - `totalIssues`: `number`
 
 ## CLI, MCP & Integrations
-- `npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json]`
+- `npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json] [--pr-comment] [--screenshot <path>]`
 - `npx layout-scan mcp` (zero-dep stdio JSON-RPC 2.0 server exposing `audit_url` & `get_ci_guard`)
 - `claude mcp add layout-scan -- npx -y layout-scan mcp`
 - `npx layout-scan --snippet | --ci | --agent-prompt | --bookmarklet | --version | --help`

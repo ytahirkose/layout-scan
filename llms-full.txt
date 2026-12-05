@@ -1,4 +1,4 @@
-# layout-scan (v1.0.0) — Complete LLM & Agent Reference
+# layout-scan (v1.1.0) — Complete LLM & Agent Reference
 
 > Zero-dependency CSS geometry & layout bug diagnostic library (`react-scan` for CSS bugs).
 
@@ -55,10 +55,13 @@ export interface PlaywrightAuditOptions {
 - `computeClsScore(entries: ReadonlyArray<{ value: number; startTime: number }>): number` — Core Web Vitals max session window (1000ms gap, 5000ms max window).
 - `extractReactSource(el: Element | null | undefined): ReactSourceInfo | undefined` — Inspects `__reactFiber$` / `__reactInternalInstance$`; parses React 19 `_debugStack?.stack` first, falling back to React 18 `_debugSource`.
 - `formatForAgent(report: LayoutReport): string` — Produces compact Markdown diagnostic output (`## CLS`, `## OVERFLOW`, `## BROKEN STICKY`, `## TRAPPED Z-INDEX`).
+- `formatGitHubPrComment(reports: LayoutReport | LayoutReport[], options?: GitHubPrCommentOptions): string` — Formats pass/fail status header, Markdown summary table (`Viewport | CLS | Overflow | Sticky | Stacking | Status`), optional `![Layout Scan](screenshotUrl)`, and collapsible `<details>` with `formatForAgent(...)`.
 
 ### Playwright / Puppeteer CI Guard (`layout-scan/playwright`)
 - `auditPageLayout(page: PageLike, options?: PlaywrightAuditOptions): Promise<LayoutReport>`
 - `expectNoLayoutBugs(page: PageLike, options?: PlaywrightAuditOptions): Promise<LayoutReport>`
+- `captureAnnotatedScreenshot(page: PageLike, report: LayoutReport, outputPath?: string, options?: { fullPage?: boolean; cleanup?: boolean }): Promise<Uint8Array | null>` — Injects numbered `#1`, `#2` overlays highlighting overflow (`#ef4444`), sticky blockers (`#f59e0b`), and stacking traps (`#8b5cf6`), calls `page.screenshot(...)`, and cleans up afterward (`cleanup !== false`).
+- `formatGitHubPrComment(reports: LayoutReport | LayoutReport[], options?: GitHubPrCommentOptions): string`
 
 Uses a single shared self-contained browser evaluator (`evaluatePageLayoutInBrowser` compiled from `createLayoutEngine` with `CSS.escape` support) and async `PerformanceObserver({ type: 'layout-shift', buffered: true })` with double-`requestAnimationFrame` + `takeRecords()`.
 
@@ -99,7 +102,7 @@ Safeguards:
 
 ### CLI Commands
 ```bash
-npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json]
+npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json] [--pr-comment] [--screenshot <path>]
 npx layout-scan mcp
 npx layout-scan --snippet
 npx layout-scan --ci

@@ -1,4 +1,5 @@
 import { formatForAgent } from './core/agent-format';
+import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
 import {
   extractReactSource,
   getSelectorPath,
@@ -162,6 +163,7 @@ export {
   findOverflowElements,
   findTrappedZIndexElements,
   formatForAgent,
+  formatGitHubPrComment,
   getSelectorPath,
   getStackingContextReason,
   isBrowser,
@@ -169,6 +171,8 @@ export {
   isVisibleElement,
   observeLayoutShifts,
 };
+
+export type { GitHubPrCommentOptions };
 
 export type {
   ClsIssue,
@@ -178,6 +182,7 @@ export type {
   LayoutScanOptions,
   OverflowIssue,
   PageLike,
+  PageScreenshotOptions,
   PlaywrightAuditOptions,
   ReactSourceInfo,
   StackingContextInfo,

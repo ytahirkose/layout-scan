@@ -1,6 +1,6 @@
 # layout-scan Guide & Reference
 
-Complete guide for **`layout-scan` v1.0.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+Complete guide for **`layout-scan` v1.1.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 - **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
@@ -26,15 +26,16 @@ Audit any local dev server or staging URL directly from your terminal or CI with
 npx layout-scan check http://localhost:3000
 npx layout-scan check http://localhost:3000 --mobile --max-cls 0.05
 npx layout-scan check https://example.com --desktop --json
+npx layout-scan check http://localhost:3000 --pr-comment --screenshot artifacts/layout-report.png
 ```
 
 - Automatically tries project-installed `playwright` / `playwright-core`, or launches local Chrome / Chromium / Edge headless via zero-dependency Node CDP (`fetch` + `WebSocket`).
-- Audits `375x812` (mobile) and `1280x800` (desktop) by default, prints `formatForAgent(report)` (or `--json`), and exits `1` on layout regressions.
+- Audits `375x812` (mobile) and `1280x800` (desktop) by default, prints `formatForAgent(report)` (or `--json` / `--pr-comment`), writes an annotated PNG with `--screenshot <path>`, and exits `1` on layout regressions.
 
 ### All CLI Commands & Flags
 
 ```bash
-npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json]
+npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json] [--pr-comment] [--screenshot <path>]
 npx layout-scan mcp             # Start stdio MCP server
 npx layout-scan --snippet       # Print 1-line dev setup
 npx layout-scan --ci            # Print Playwright CI guard template
@@ -80,7 +81,85 @@ test('checkout page has zero CSS layout bugs on mobile', async ({ page }) => {
 });
 ```
 
-Use `auditPageLayout(page, options)` to inspect the raw `LayoutReport` without throwing.
+Use `auditPageLayout(page, options)` to inspect the raw `LayoutReport` without throwing, `captureAnnotatedScreenshot(page, report, outputPath?, options?)` to generate color-coded numbered PNG screenshots (red `#ef4444` overflow, amber `#f59e0b` sticky blockers, violet `#8b5cf6` stacking traps with `#1`, `#2` badges), and `formatGitHubPrComment(reports, options?)` to build GitHub PR Markdown summaries.
+
+---
+
+## GitHub Actions PR Comment & Annotated Screenshot CI Recipe
+
+Post a live CSS layout summary table, collapsible agent fixes, and an annotated screenshot artifact directly on every Pull Request:
+
+```yaml
+name: Layout Scan PR Audit
+on:
+  pull_request:
+
+jobs:
+  layout-audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci && npm run build
+      - name: Start server & audit with PR Markdown + screenshot
+        id: scan
+        continue-on-error: true
+        run: |
+          npm run start -- --port 3000 &
+          SERVER_PID=$!
+          npx wait-on http://localhost:3000
+          npx layout-scan check http://localhost:3000 \
+            --screenshot layout-report.png \
+            --pr-comment > pr-comment.md
+          STATUS=$?
+          kill $SERVER_PID || true
+          exit $STATUS
+      - name: Upload Annotated Screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: layout-scan-screenshot
+          path: layout-report.png
+      - name: Comment on Pull Request
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('pr-comment.md', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+      - name: Fail job if layout regressions found
+        if: steps.scan.outcome == 'failure'
+        run: exit 1
+```
+
+Or inside Playwright tests:
+
+```ts
+import {
+  auditPageLayout,
+  captureAnnotatedScreenshot,
+  formatGitHubPrComment,
+} from 'layout-scan/playwright';
+
+const mobileReport = await auditPageLayout(page);
+await captureAnnotatedScreenshot(page, mobileReport, 'artifacts/mobile.png', { fullPage: true });
+const prMarkdown = formatGitHubPrComment(mobileReport, {
+  url: 'https://staging.example.com',
+  maxCls: 0.1,
+  screenshotUrl: 'https://ci.example.com/artifacts/mobile.png',
+});
+```
 
 ---
 
@@ -151,6 +230,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 - `extractReactSource(el)`: Parses React 19 `_debugStack?.stack` first, falling back to React 18 `_debugSource`.
 - `getSelectorPath(el)`: Generates `CSS.escape`-safe selectors with `:nth-of-type(N)` sibling disambiguation.
 - `formatForAgent(report)`: Formats issues into compact agent-ready Markdown.
-- `layout-scan/playwright`: `auditPageLayout(page, options?)`, `expectNoLayoutBugs(page, options?)`.
+- `formatGitHubPrComment(reports, options?)`: Formats single or multi-viewport `LayoutReport`s into GitHub PR Markdown with pass/fail header, summary table, optional `![Layout Scan](screenshotUrl)`, and collapsible `<details>` CSS fixes.
+- `layout-scan/playwright`: `auditPageLayout(page, options?)`, `expectNoLayoutBugs(page, options?)`, `captureAnnotatedScreenshot(page, report, outputPath?, options?)`, `formatGitHubPrComment(reports, options?)`.
 
 `layout-scan` is **100% SSR-safe** — importing or calling `scanLayout()` / `startLayoutScan()` in Node/Next.js/Remix SSR environments safely no-ops without throwing.

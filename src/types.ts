@@ -279,6 +279,15 @@ export interface PlaywrightAuditOptions {
 }
 
 /**
+ * Minimal options accepted by Playwright/Puppeteer `page.screenshot(...)`.
+ */
+export interface PageScreenshotOptions {
+  path?: string;
+  fullPage?: boolean;
+  type?: 'png' | 'jpeg';
+}
+
+/**
  * Minimal structural interface compatible with Playwright and Puppeteer `Page` instances.
  */
 export interface PageLike {
@@ -289,4 +298,6 @@ export interface PageLike {
   ): Promise<R>;
   /** Optional helper returning the current page URL. */
   url?: () => string;
+  /** Optional Playwright/Puppeteer screenshot helper. */
+  screenshot?: (options?: PageScreenshotOptions) => Promise<Uint8Array | Buffer>;
 }

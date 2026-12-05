@@ -18,9 +18,9 @@ Use this skill whenever debugging or verifying UI layout bugs in web application
 ## Workflow
 
 1. **Audit with CLI, MCP, or Playwright**:
-   - CLI: `npx layout-scan check http://localhost:3000` (tests `375x812` and `1280x800` via Playwright or Chrome CDP).
+   - CLI: `npx layout-scan check http://localhost:3000` (or add `--pr-comment --screenshot layout-report.png` for PR review output).
    - MCP: invoke `audit_url` tool (`layout-scan mcp`).
-   - Playwright: call `await expectNoLayoutBugs(page)` (or `await auditPageLayout(page)` for non-throwing inspection).
+   - Playwright: call `await expectNoLayoutBugs(page)` (or `await auditPageLayout(page)` + `await captureAnnotatedScreenshot(page, report, 'layout-report.png')` + `formatGitHubPrComment(report)`).
    - In browser devtools / app dev mode: call `startLayoutScan()` or `formatForAgent(scanLayout())`.
 2. **Apply root-cause fixes from `formatForAgent` output**:
    - **Trapped `z-index` / captured `fixed`**: Fix or remove the trapping ancestor's stacking-context trigger (`transform`, `opacity < 1`, `backdrop-filter`, `isolation: isolate`, `contain`, `will-change`, or low `z-index`), or portal the floating overlay to `document.body`.

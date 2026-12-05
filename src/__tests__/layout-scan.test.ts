@@ -12,6 +12,7 @@ import {
   findOverflowElements,
   findTrappedZIndexElements,
   formatForAgent,
+  formatGitHubPrComment,
   getSelectorPath,
   getStackingContextReason,
   isBrowser,
@@ -22,7 +23,12 @@ import {
   startLayoutScan,
   stopLayoutScan,
 } from '../index';
-import { auditPageLayout, expectNoLayoutBugs } from '../playwright';
+import {
+  auditPageLayout,
+  captureAnnotatedScreenshot,
+  expectNoLayoutBugs,
+  formatGitHubPrComment as formatGitHubPrCommentFromPlaywright,
+} from '../playwright';
 import { getBrowserAuditExpression } from '../core/page-audit';
 import {
   buildBookmarklet,
@@ -1428,13 +1434,17 @@ describe('layout-scan', () => {
   it('CLI prints help, --ci, --snippet, --agent-prompt, --bookmarklet, --version, and rejects unknown flags', () => {
     const help = runCli(['--help']);
     expect(help.exitCode).toBe(0);
-    expect(help.output).toContain('layout-scan v1.0.0');
+    expect(help.output).toContain('layout-scan v1.1.0');
     expect(help.output).toContain('check <url>');
+    expect(help.output).toContain('--pr-comment');
+    expect(help.output).toContain('--screenshot');
     expect(help.output).toContain('mcp');
 
     const ci = runCli(['--ci']);
     expect(ci.exitCode).toBe(0);
     expect(ci.output).toContain('expectNoLayoutBugs');
+    expect(ci.output).toContain('captureAnnotatedScreenshot');
+    expect(ci.output).toContain('formatGitHubPrComment');
 
     const snippet = runCli(['--snippet']);
     expect(snippet.exitCode).toBe(0);
@@ -1452,7 +1462,7 @@ describe('layout-scan', () => {
 
     const version = runCli(['--version']);
     expect(version.exitCode).toBe(0);
-    expect(version.output.trim()).toBe('layout-scan v1.0.0');
+    expect(version.output.trim()).toBe('layout-scan v1.1.0');
 
     const bad = runCli(['--nope']);
     expect(bad.exitCode).toBe(1);
@@ -1477,7 +1487,7 @@ describe('layout-scan', () => {
         const stdout = execFileSync(process.execPath, [binLink, '--version'], {
           encoding: 'utf8',
         });
-        expect(stdout.trim()).toBe('layout-scan v1.0.0');
+        expect(stdout.trim()).toBe('layout-scan v1.1.0');
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1552,7 +1562,7 @@ describe('layout-scan', () => {
     });
     expect(init?.result).toMatchObject({
       protocolVersion: '2025-03-26',
-      serverInfo: { name: 'layout-scan', version: '1.0.0' },
+      serverInfo: { name: 'layout-scan', version: '1.1.0' },
     });
 
     const notif = await handleMcpMessage({
@@ -1653,5 +1663,270 @@ describe('layout-scan', () => {
     expect(findOverflowElements()).toEqual([]);
     expect(findTrappedZIndexElements()).toEqual([]);
     expect(() => observeLayoutShifts(() => {})()).not.toThrow();
+  });
+
+  it('formatGitHubPrComment formats passing, failing, multi-viewport, and screenshotUrl Markdown cleanly', () => {
+    expect(formatGitHubPrCommentFromPlaywright).toBe(formatGitHubPrComment);
+
+    const mobilePass: LayoutReport = {
+      url: 'https://staging.example.com/pricing',
+      timestamp: 1000,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0.02,
+      cls: [],
+      overflow: [],
+      sticky: [],
+      stacking: [],
+      totalIssues: 0,
+    };
+
+    const passingMd = formatGitHubPrComment(mobilePass);
+    expect(passingMd).toContain('✅ layout-scan Passed');
+    expect(passingMd).toContain('| Viewport | CLS | Overflow | Sticky | Stacking | Status |');
+    expect(passingMd).toContain('| 375x812 | 0.020 | 0 | 0 | 0 | ✅ Pass |');
+    expect(passingMd).toContain('<details>');
+    expect(passingMd).toContain('No layout bugs detected.');
+    expect(passingMd).not.toContain('![Layout Scan]');
+
+    const desktopFail: LayoutReport = {
+      url: 'https://staging.example.com/pricing',
+      timestamp: 1001,
+      viewport: { width: 1280, height: 800 },
+      clsTotal: 0.24,
+      cls: [],
+      overflow: [
+        {
+          type: 'overflow',
+          selector: '#pricing-table',
+          overflowPx: 140,
+          direction: 'right',
+          rect: { left: 0, right: 1420, width: 1420 },
+          viewportWidth: 1280,
+          message: 'Overflows right edge',
+          suggestedFix: 'Wrap #pricing-table in overflow-x: auto.',
+        },
+      ],
+      sticky: [
+        {
+          type: 'sticky',
+          selector: '#sticky-bar',
+          reason: 'ancestor-overflow',
+          blockingSelector: '#shell',
+          overflowProperty: 'overflow',
+          overflowValue: 'hidden',
+          message: 'Blocked',
+          suggestedFix: 'Replace overflow: hidden with overflow: clip on #shell.',
+        },
+      ],
+      stacking: [],
+      totalIssues: 2,
+    };
+
+    const failingSingleMd = formatGitHubPrComment(desktopFail, {
+      title: 'Checkout Layout Gate',
+      screenshotUrl: 'https://cdn.example.com/artifacts/layout.png',
+    });
+    expect(failingSingleMd).toContain('❌ Checkout Layout Gate Failed');
+    expect(failingSingleMd).toContain('| 1280x800 | 0.240 | 1 | 1 | 0 | ❌ Fail |');
+    expect(failingSingleMd).toContain('![Layout Scan](https://cdn.example.com/artifacts/layout.png)');
+    expect(failingSingleMd).toContain('Replace overflow: hidden with overflow: clip on #shell.');
+
+    const multiViewportMd = formatGitHubPrComment([mobilePass, desktopFail], {
+      url: 'https://pr-42.example.com',
+      maxCls: 0.1,
+    });
+    expect(multiViewportMd).toContain('❌ layout-scan Failed');
+    expect(multiViewportMd).toContain('`https://pr-42.example.com`');
+    expect(multiViewportMd).toContain('| 375x812 | 0.020 | 0 | 0 | 0 | ✅ Pass |');
+    expect(multiViewportMd).toContain('| 1280x800 | 0.240 | 1 | 1 | 0 | ❌ Fail |');
+    expect(multiViewportMd).toContain('2 issues across 2 viewports');
+  });
+
+  it('captureAnnotatedScreenshot injects red/amber/violet overlays with numbered badges, calls page.screenshot, and cleans up', async () => {
+    const ovEl = document.createElement('div');
+    ovEl.id = 'ov-offender';
+    mockRect(ovEl, { left: 0, top: 10, width: 450, height: 40 });
+
+    const stickyBlocker = document.createElement('div');
+    stickyBlocker.id = 'sticky-blocker';
+    mockRect(stickyBlocker, { left: 12, top: 80, width: 320, height: 120 });
+
+    const trappedEl = document.createElement('div');
+    trappedEl.id = 'trapped-popover';
+    mockRect(trappedEl, { left: 40, top: 220, width: 160, height: 60 });
+
+    document.body.append(ovEl, stickyBlocker, trappedEl);
+
+    const sampleReport: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 1,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0,
+      cls: [],
+      overflow: [
+        {
+          type: 'overflow',
+          selector: '#ov-offender',
+          overflowPx: 75,
+          direction: 'right',
+          rect: { left: 0, right: 450, width: 450 },
+          viewportWidth: 375,
+          message: 'Overflow',
+          suggestedFix: 'Fix width',
+        },
+      ],
+      sticky: [
+        {
+          type: 'sticky',
+          selector: '#sticky-bar',
+          reason: 'ancestor-overflow',
+          blockingSelector: '#sticky-blocker',
+          overflowProperty: 'overflow',
+          overflowValue: 'hidden',
+          message: 'Blocked',
+          suggestedFix: 'Use clip',
+        },
+      ],
+      stacking: [
+        {
+          type: 'stacking',
+          selector: '#trapped-popover',
+          zIndex: 9999,
+          trappedBySelector: '#trap-card',
+          trappedByReason: 'transform',
+          trappedByProperty: 'transform',
+          trappedByValue: 'translateZ(0)',
+          trappedByZIndex: 'auto',
+          stackingChain: [],
+          message: 'Trapped',
+          suggestedFix: 'Remove transform',
+        },
+      ],
+      totalIssues: 3,
+    };
+
+    // 1. Missing page.screenshot returns null cleanly
+    const noShotPage: PageLike = {
+      evaluate: async (fn, arg) => fn(arg as never),
+    };
+    expect(await captureAnnotatedScreenshot(noShotPage, sampleReport)).toBeNull();
+
+    // 2. Full annotation + screenshot + cleanup flow
+    let observedOverlayHtmlDuringScreenshot = '';
+    let observedItemsCount = 0;
+    let observedBadges: string[] = [];
+    let observedColors: string[] = [];
+
+    const mockBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const screenshotSpy = vi.fn(async () => {
+      const overlay = document.getElementById('__layout-scan-screenshot-overlay');
+      observedOverlayHtmlDuringScreenshot = overlay?.outerHTML ?? '';
+      const boxes = Array.from(
+        overlay?.querySelectorAll('[data-layout-scan-overlay-item]') ?? [],
+      );
+      observedItemsCount = boxes.length;
+      observedColors = boxes.map(
+        (b) => b.getAttribute('data-layout-scan-color') ?? '',
+      );
+      observedBadges = Array.from(
+        overlay?.querySelectorAll('[data-layout-scan-badge]') ?? [],
+      ).map((b) => b.textContent ?? '');
+      return mockBytes;
+    });
+
+    const mockPage: PageLike = {
+      evaluate: async (fn, arg) => fn(arg as never),
+      screenshot: screenshotSpy,
+    };
+
+    const result = await captureAnnotatedScreenshot(
+      mockPage,
+      sampleReport,
+      'artifacts/annotated.png',
+      { fullPage: true },
+    );
+
+    expect(result).toEqual(mockBytes);
+    expect(screenshotSpy).toHaveBeenCalledWith({
+      type: 'png',
+      path: 'artifacts/annotated.png',
+      fullPage: true,
+    });
+    expect(observedOverlayHtmlDuringScreenshot).toContain('data-layout-scan-ignore="true"');
+    expect(observedItemsCount).toBe(3);
+    expect(observedColors).toEqual(['#ef4444', '#f59e0b', '#8b5cf6']);
+    expect(observedBadges[0]).toContain('#1');
+    expect(observedBadges[1]).toContain('#2');
+    expect(observedBadges[2]).toContain('#3');
+    // Overlay container must be cleaned up afterward
+    expect(document.getElementById('__layout-scan-screenshot-overlay')).toBeNull();
+
+    // 3. cleanup: false preserves overlay
+    await captureAnnotatedScreenshot(mockPage, sampleReport, undefined, {
+      cleanup: false,
+    });
+    expect(document.getElementById('__layout-scan-screenshot-overlay')).not.toBeNull();
+  });
+
+  it('CLI check supports --pr-comment and --screenshot flags and validates --screenshot path', async () => {
+    const failingReport: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 1,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0.15,
+      cls: [],
+      overflow: [
+        {
+          type: 'overflow',
+          selector: '#wide-banner',
+          overflowPx: 50,
+          direction: 'right',
+          rect: { left: 0, right: 425, width: 425 },
+          viewportWidth: 375,
+          message: 'Overflows',
+          suggestedFix: 'Add max-width: 100% on #wide-banner.',
+        },
+      ],
+      sticky: [],
+      stacking: [],
+      totalIssues: 1,
+    };
+
+    let receivedScreenshotPath: string | undefined;
+    const prRes = await runCliAsync(
+      [
+        'check',
+        'http://localhost:3000',
+        '--mobile',
+        '--screenshot=ci/layout-shot.png',
+        '--pr-comment',
+      ],
+      {
+        auditUrl: async (opts) => {
+          receivedScreenshotPath = opts.screenshotPath;
+          return {
+            url: opts.url,
+            passed: false,
+            maxCls: opts.maxCls ?? 0.1,
+            reports: [failingReport],
+          };
+        },
+      },
+    );
+
+    expect(receivedScreenshotPath).toBe('ci/layout-shot.png');
+    expect(prRes.exitCode).toBe(1);
+    expect(prRes.output).toContain('## ❌ layout-scan Failed');
+    expect(prRes.output).toContain('| 375x812 | 0.150 | 1 | 0 | 0 | ❌ Fail |');
+    expect(prRes.output).toContain('![Layout Scan](ci/layout-shot.png)');
+    expect(prRes.output).toContain('Add max-width: 100% on #wide-banner.');
+
+    const missingPathRes = await runCliAsync([
+      'check',
+      'http://localhost:3000',
+      '--screenshot',
+    ]);
+    expect(missingPathRes.exitCode).toBe(1);
+    expect(missingPathRes.output).toContain('Missing file path for --screenshot');
   });
 });

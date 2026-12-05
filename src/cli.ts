@@ -10,7 +10,13 @@ import {
   getBrowserAuditExpression,
   type PageAuditInput,
 } from './core/page-audit';
+import { formatGitHubPrComment } from './core/pr-comment';
+import {
+  getInjectAnnotationOverlayExpression,
+  getRemoveAnnotationOverlayExpression,
+} from './core/screenshot-overlay';
 import { LAYOUT_SCAN_VERSION } from './core/version';
+import { captureAnnotatedScreenshot } from './playwright';
 import type { LayoutReport, PageLike } from './types';
 
 export interface ViewportSpec {
@@ -27,6 +33,7 @@ export interface AuditUrlOptions {
   overflowTolerance?: number;
   minZIndexThreshold?: number;
   maxDepth?: number;
+  screenshotPath?: string;
 }
 
 export interface AuditUrlResult {
@@ -75,28 +82,30 @@ const SUPPORTED_MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const HELP_TEXT = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
 
 Usage:
-  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--json]
+  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--json] [--pr-comment] [--screenshot <path>]
   npx layout-scan mcp
   npx layout-scan [options]
 
 Commands:
-  check <url>      Audit a live URL via Playwright or local Chrome/Edge CDP (exits 1 on layout bugs)
-  mcp              Start zero-dependency stdio JSON-RPC 2.0 MCP server (tools: audit_url, get_ci_guard)
+  check <url>          Audit a live URL via Playwright or local Chrome/Edge CDP (exits 1 on layout bugs)
+  mcp                  Start zero-dependency stdio JSON-RPC 2.0 MCP server (tools: audit_url, get_ci_guard)
 
 Check Options:
-  --mobile         Audit mobile viewport (375x812)
-  --desktop        Audit desktop viewport (1280x800)
-  --max-cls <n>    Maximum allowed CLS session score (default: 0.1)
-  --wait-cls <ms>  Wait duration after load to observe CLS shifts (default: 250)
-  --json           Emit machine-readable JSON output
+  --mobile             Audit mobile viewport (375x812)
+  --desktop            Audit desktop viewport (1280x800)
+  --max-cls <n>        Maximum allowed CLS session score (default: 0.1)
+  --wait-cls <ms>      Wait duration after load to observe CLS shifts (default: 250)
+  --json               Emit machine-readable JSON output
+  --pr-comment         Emit GitHub Pull Request Markdown summary comment
+  --screenshot <path>  Capture annotated PNG screenshot highlighting bugs to <path>
 
 Snippet / Setup Options:
-  --snippet        Print 1-line browser / React setup snippet
-  --ci             Print Playwright CI layout guard snippet (expectNoLayoutBugs)
-  --agent-prompt   Print system prompt instructions for AI coding agents
-  --bookmarklet    Print single-line browser bookmarklet URL
-  -v, --version    Show version number
-  -h, --help       Show this help message
+  --snippet            Print 1-line browser / React setup snippet
+  --ci                 Print Playwright CI layout guard snippet (expectNoLayoutBugs)
+  --agent-prompt       Print system prompt instructions for AI coding agents
+  --bookmarklet        Print single-line browser bookmarklet URL
+  -v, --version        Show version number
+  -h, --help           Show this help message
 `;
 
 const SNIPPET_TEXT = `// Add to your app entry (e.g. main.tsx / layout.tsx in development):
@@ -110,11 +119,22 @@ if (process.env.NODE_ENV === 'development') {
 function buildCiSnippet(targetUrl = 'http://localhost:3000', maxCls = 0.1): string {
   return `// playwright.spec.ts — fail CI automatically on CSS layout bugs:
 import { test } from '@playwright/test';
-import { expectNoLayoutBugs } from 'layout-scan/playwright';
+import {
+  auditPageLayout,
+  captureAnnotatedScreenshot,
+  expectNoLayoutBugs,
+  formatGitHubPrComment,
+} from 'layout-scan/playwright';
 
 test('mobile & desktop pages have zero layout bugs', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('${targetUrl}', { waitUntil: 'networkidle' });
+
+  const report = await auditPageLayout(page, { maxCls: ${maxCls} });
+  if (report.totalIssues > 0) {
+    await captureAnnotatedScreenshot(page, report, 'layout-report.png');
+    console.log(formatGitHubPrComment(report, { screenshotUrl: 'layout-report.png' }));
+  }
 
   await expectNoLayoutBugs(page, {
     maxCls: ${maxCls},
@@ -432,10 +452,42 @@ class SimpleCdpClient {
   }
 }
 
+function writePngFile(filePath: string, bytes: Uint8Array): void {
+  const resolved = path.resolve(filePath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  fs.writeFileSync(resolved, bytes);
+}
+
+async function captureCdpAnnotatedScreenshot(
+  client: SimpleCdpClient,
+  report: LayoutReport,
+): Promise<Uint8Array | null> {
+  await client.send('Runtime.evaluate', {
+    expression: getInjectAnnotationOverlayExpression(report, false),
+    returnByValue: true,
+  });
+  try {
+    const shot = await client.send<{ data?: string }>('Page.captureScreenshot', {
+      format: 'png',
+    });
+    if (!shot.data) return null;
+    return Buffer.from(shot.data, 'base64');
+  } finally {
+    await client
+      .send('Runtime.evaluate', {
+        expression: getRemoveAnnotationOverlayExpression(),
+        returnByValue: true,
+      })
+      .catch(() => undefined);
+  }
+}
+
 async function auditViaNodeCdp(
   url: string,
   viewports: ViewportSpec[],
   auditInput: PageAuditInput,
+  maxCls: number,
+  screenshotPath?: string,
 ): Promise<LayoutReport[]> {
   const browserBin = findBrowserExecutable();
   if (!browserBin) {
@@ -503,6 +555,8 @@ async function auditViaNodeCdp(
 
     const reports: LayoutReport[] = [];
     const expression = getBrowserAuditExpression(auditInput);
+    let capturedScreenshot: Uint8Array | null = null;
+    let capturedFromFailure = false;
 
     for (const vp of viewports) {
       const target = await createCdpTarget(cdpPort);
@@ -547,12 +601,28 @@ async function auditViaNodeCdp(
           report.url = url;
         }
         reports.push(report);
+
+        const failed = doesReportFail(report, maxCls);
+        if (
+          screenshotPath &&
+          (!capturedScreenshot || (!capturedFromFailure && failed))
+        ) {
+          const bytes = await captureCdpAnnotatedScreenshot(client, report);
+          if (bytes) {
+            capturedScreenshot = bytes;
+            capturedFromFailure = failed;
+          }
+        }
       } finally {
         client.close();
         await fetch(`http://127.0.0.1:${cdpPort}/json/close/${target.id}`).catch(
           () => undefined,
         );
       }
+    }
+
+    if (screenshotPath && capturedScreenshot) {
+      writePngFile(screenshotPath, capturedScreenshot);
     }
 
     return reports;
@@ -583,6 +653,7 @@ export async function auditUrlWithBrowser(
       ? options.viewports
       : [MOBILE_VIEWPORT, DESKTOP_VIEWPORT];
   const maxCls = options.maxCls ?? 0.1;
+  const screenshotPath = options.screenshotPath;
   const auditInput: PageAuditInput = {
     overflowTolerance: options.overflowTolerance ?? 1,
     minZIndexThreshold: options.minZIndexThreshold ?? 50,
@@ -591,6 +662,8 @@ export async function auditUrlWithBrowser(
   };
 
   let reports: LayoutReport[] | null = null;
+  let capturedScreenshot: Uint8Array | null = null;
+  let capturedFromFailure = false;
   const pw = await tryLoadPlaywright();
 
   if (pw?.chromium?.launch) {
@@ -608,21 +681,44 @@ export async function auditUrlWithBrowser(
           await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
           const report = await evaluatePageWithPageLike(page, auditInput);
           pwReports.push(report);
+
+          const failed = doesReportFail(report, maxCls);
+          if (
+            screenshotPath &&
+            (!capturedScreenshot || (!capturedFromFailure && failed))
+          ) {
+            const bytes = await captureAnnotatedScreenshot(page, report);
+            if (bytes) {
+              capturedScreenshot = bytes;
+              capturedFromFailure = failed;
+            }
+          }
         } finally {
           await page.close();
         }
+      }
+      if (screenshotPath && capturedScreenshot) {
+        writePngFile(screenshotPath, capturedScreenshot);
       }
       reports = pwReports;
     } catch {
       // Fall back to local Chrome/Edge CDP if playwright-core lacked downloaded browsers
       reports = null;
+      capturedScreenshot = null;
+      capturedFromFailure = false;
     } finally {
       await browser?.close().catch(() => undefined);
     }
   }
 
   if (!reports) {
-    reports = await auditViaNodeCdp(url, viewports, auditInput);
+    reports = await auditViaNodeCdp(
+      url,
+      viewports,
+      auditInput,
+      maxCls,
+      screenshotPath,
+    );
   }
 
   const passed = !reports.some((report) => doesReportFail(report, maxCls));
@@ -637,6 +733,8 @@ function parseCheckArgs(argv: string[]):
       maxCls: number;
       waitForClsMs: number;
       json: boolean;
+      prComment: boolean;
+      screenshotPath?: string;
     }
   | { ok: false; error: string } {
   let url: string | undefined;
@@ -645,6 +743,8 @@ function parseCheckArgs(argv: string[]):
   let maxCls = 0.1;
   let waitForClsMs = 250;
   let json = false;
+  let prComment = false;
+  let screenshotPath: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -655,6 +755,16 @@ function parseCheckArgs(argv: string[]):
       desktop = true;
     } else if (arg === '--json') {
       json = true;
+    } else if (arg === '--pr-comment') {
+      prComment = true;
+    } else if (arg === '--screenshot' || arg.startsWith('--screenshot=')) {
+      const raw = arg.includes('=')
+        ? arg.slice('--screenshot='.length)
+        : argv[++i];
+      if (!raw || !raw.trim() || (!arg.includes('=') && raw.startsWith('--'))) {
+        return { ok: false, error: 'Missing file path for --screenshot.' };
+      }
+      screenshotPath = raw.trim();
     } else if (arg === '--max-cls' || arg.startsWith('--max-cls=')) {
       const raw = arg.includes('=') ? arg.slice('--max-cls='.length) : argv[++i];
       const num = Number(raw);
@@ -691,7 +801,16 @@ function parseCheckArgs(argv: string[]):
     viewports.push(MOBILE_VIEWPORT, DESKTOP_VIEWPORT);
   }
 
-  return { ok: true, url, viewports, maxCls, waitForClsMs, json };
+  return {
+    ok: true,
+    url,
+    viewports,
+    maxCls,
+    waitForClsMs,
+    json,
+    prComment,
+    screenshotPath,
+  };
 }
 
 /**
@@ -746,15 +865,22 @@ export async function runCliAsync(
         viewports: parsed.viewports,
         maxCls: parsed.maxCls,
         waitForClsMs: parsed.waitForClsMs,
+        screenshotPath: parsed.screenshotPath,
       });
 
-      const output = parsed.json
-        ? `${JSON.stringify(
-            result.reports.length === 1 ? result.reports[0] : result,
-            null,
-            2,
-          )}\n`
-        : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
+      const output = parsed.prComment
+        ? `${formatGitHubPrComment(result.reports, {
+            url: result.url || parsed.url,
+            maxCls: result.maxCls,
+            screenshotUrl: parsed.screenshotPath,
+          })}\n`
+        : parsed.json
+          ? `${JSON.stringify(
+              result.reports.length === 1 ? result.reports[0] : result,
+              null,
+              2,
+            )}\n`
+          : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
 
       return { exitCode: result.passed ? 0 : 1, output };
     } catch (error) {

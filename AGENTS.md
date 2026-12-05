@@ -18,8 +18,9 @@ This package provides deterministic CSS geometry and layout-engine diagnostics s
 ## Quick Verification Commands
 
 ```bash
-# Audit any live dev URL from terminal
+# Audit any live dev URL from terminal (optionally emitting PR Markdown + annotated PNG)
 npx layout-scan check http://localhost:3000
+npx layout-scan check http://localhost:3000 --pr-comment --screenshot layout-report.png
 
 # Wire MCP server for Claude Code
 claude mcp add layout-scan -- npx -y layout-scan mcp
@@ -27,10 +28,12 @@ claude mcp add layout-scan -- npx -y layout-scan mcp
 
 ```ts
 // Browser / unit test
-import { scanLayout, formatForAgent } from 'layout-scan';
-console.log(formatForAgent(scanLayout()));
+import { scanLayout, formatForAgent, formatGitHubPrComment } from 'layout-scan';
+const report = scanLayout();
+console.log(formatForAgent(report));
 
-// Playwright E2E guard
-import { expectNoLayoutBugs } from 'layout-scan/playwright';
-await expectNoLayoutBugs(page, { maxCls: 0.1 });
+// Playwright E2E guard & annotated screenshot
+import { expectNoLayoutBugs, captureAnnotatedScreenshot } from 'layout-scan/playwright';
+const pwReport = await expectNoLayoutBugs(page, { maxCls: 0.1 });
+await captureAnnotatedScreenshot(page, pwReport, 'layout-report.png');
 ```

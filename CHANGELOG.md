@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-05
+
+### Added
+- **GitHub PR Markdown Comment Formatter (`formatGitHubPrComment`)**: Exported from both `layout-scan` and `layout-scan/playwright` (with `GitHubPrCommentOptions`). Generates pass/fail PR status headers, multi-viewport summary tables (`Viewport`, `CLS`, `Overflow`, `Sticky`, `Stacking`, `Status`), optional `![Layout Scan](screenshotUrl)` embeds, and collapsible `<details>` containing `formatForAgent(...)` CSS fixes.
+- **Annotated Screenshot Capture (`captureAnnotatedScreenshot`)**: Exported from `layout-scan/playwright` (and extends `PageLike` with optional `screenshot`). Injects numbered (`#1`, `#2`, ...) color-coded overlays for overflow offenders (`#ef4444`), sticky blockers (`#f59e0b`), and stacking traps (`#8b5cf6`), calls `page.screenshot(...)`, and cleans up the overlay afterward (`cleanup !== false`).
+- **CLI PR & Screenshot Flags (`layout-scan check`)**: Added `--pr-comment` and `--screenshot <path>` flags to `layout-scan check <url>` (supporting both Playwright and zero-dependency Chrome CDP `Page.captureScreenshot`) plus updated `--help` and `--ci` snippets.
+- **Interactive Playground PR Preview (`demo/index.html`)**: Added a **Preview GitHub PR Comment** button and rendered/raw copyable Markdown preview modal driven by live scan reports.
+
 ## [1.0.0] - 2026-12-05
 
 ### Added
