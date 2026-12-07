@@ -1,5 +1,24 @@
 import { formatForAgent } from './core/agent-format';
+import {
+  diffLayoutReports,
+  formatDiffForAgent,
+  type DiffCategoryResult,
+  type DiffLayoutReportsOptions,
+  type LayoutReportDiff,
+} from './core/diff';
 import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
+import {
+  formatSarif,
+  type FormatSarifOptions,
+  type SarifLevel,
+  type SarifLocation,
+  type SarifLog,
+  type SarifMessage,
+  type SarifResult,
+  type SarifRule,
+  type SarifRuleId,
+  type SarifRun,
+} from './core/sarif';
 import {
   extractReactSource,
   getSelectorPath,
@@ -158,12 +177,15 @@ export function stopLayoutScan(): void {
 export {
   computeClsScore,
   diagnoseStackingContext,
+  diffLayoutReports,
   extractReactSource,
   findBrokenSticky,
   findOverflowElements,
   findTrappedZIndexElements,
+  formatDiffForAgent,
   formatForAgent,
   formatGitHubPrComment,
+  formatSarif,
   getSelectorPath,
   getStackingContextReason,
   isBrowser,
@@ -172,7 +194,21 @@ export {
   observeLayoutShifts,
 };
 
-export type { GitHubPrCommentOptions };
+export type {
+  DiffCategoryResult,
+  DiffLayoutReportsOptions,
+  FormatSarifOptions,
+  GitHubPrCommentOptions,
+  LayoutReportDiff,
+  SarifLevel,
+  SarifLocation,
+  SarifLog,
+  SarifMessage,
+  SarifResult,
+  SarifRule,
+  SarifRuleId,
+  SarifRun,
+};
 
 export type {
   ClsIssue,

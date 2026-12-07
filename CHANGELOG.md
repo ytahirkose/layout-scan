@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-07
+
+### Added
+- **Report Regression Diffing (`src/core/diff.ts`)**: Exported `diffLayoutReports(baseline, current, options?)`, `formatDiffForAgent(diff)`, and `LayoutReportDiff` (plus `DiffCategoryResult` and `DiffLayoutReportsOptions`) with stable issue fingerprints across overflow, sticky, and stacking categories, `clsDelta`, `clsRegressed`, `addedCount`, `resolvedCount`, and `hasRegressions`.
+- **SARIF 2.1.0 GitHub Code Scanning Export (`src/core/sarif.ts`)**: Exported `formatSarif(reports, options?)` and `SarifLog` conforming to SARIF 2.1.0 (`runs[0].tool.driver` rules `layout-scan/overflow`, `layout-scan/broken-sticky`, `layout-scan/trapped-z-index`, `layout-scan/cls`, React source `physicalLocation` / `logicalLocations` when present or URL fallback, and structured `properties`).
+- **CLI `--format` Flag (`layout-scan check`)**: Added `--format <agent|json|pr-comment|sarif>` (including `--format sarif`) cleanly alongside existing `--json` and `--pr-comment` flags and updated `--help` output.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

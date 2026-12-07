@@ -50,6 +50,7 @@ await expectNoLayoutBugs(page, { maxCls: 0.1, waitForClsMs: 250 });
 - **Broken `position: sticky`**: Flags `overflow: hidden`, non-scrolling `auto`/`scroll`, missing insets, and `no-scroll-room` while respecting `overflow: clip`.
 - **Horizontal Overflow & CWV CLS**: Finds `+Npx` overflowing culprits (`window.scrollX`-aware) and Core Web Vitals session-window CLS with `dx`/`dy` ghost overlays.
 - **GitHub PR Comments & Annotated Screenshots**: Emit PR Markdown tables + collapsible CSS fixes via `formatGitHubPrComment` / `--pr-comment` and capture color-coded numbered screenshots via `captureAnnotatedScreenshot` / `--screenshot`.
+- **Regression Diffing & SARIF 2.1.0 Code Scanning**: Compare baseline vs. current reports via `diffLayoutReports` / `formatDiffForAgent`, and export SARIF 2.1.0 logs for GitHub Code Scanning via `formatSarif` or `layout-scan check <url> --format sarif`.
 - **Shadow DOM HUD, CLI & MCP Server**: Isolated HUD (`Alt+Shift+L`, Z-Index Inspect), `layout-scan check`, and zero-dep stdio JSON-RPC 2.0 `layout-scan mcp`.
 
 ---
@@ -60,9 +61,10 @@ await expectNoLayoutBugs(page, { maxCls: 0.1, waitForClsMs: 250 });
 | --- | --- | --- |
 | `startLayoutScan()` / `scanLayout()` | `layout-scan` | Mount live Shadow DOM HUD or run synchronous SSR-safe audit |
 | `diagnoseStackingContext(el)` | `layout-scan` | Trace trapping ancestor, CSS trigger, and full stacking chain |
-| `formatForAgent` / `formatGitHubPrComment` | `layout-scan` | Compact agent fixes or GitHub PR Markdown table + `<details>` |
+| `diffLayoutReports` / `formatDiffForAgent` | `layout-scan` | Fingerprint-based regression diffing & CLS delta reporting |
+| `formatForAgent` / `formatGitHubPrComment` / `formatSarif` | `layout-scan` | Compact agent fixes, PR Markdown table, or SARIF 2.1.0 export |
 | `expectNoLayoutBugs` / `captureAnnotatedScreenshot` | `layout-scan/playwright` | Playwright CI assertion & numbered PNG screenshot annotator |
-| `layout-scan check` / `layout-scan mcp` | CLI binary | Headless URL audit (`--pr-comment`, `--screenshot`) & MCP server |
+| `layout-scan check` / `layout-scan mcp` | CLI binary | Headless URL audit (`--format sarif`, `--pr-comment`, `--screenshot`) & MCP server |
 
 ---
 
