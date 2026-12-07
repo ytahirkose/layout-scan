@@ -1929,4 +1929,239 @@ describe('layout-scan', () => {
     expect(missingPathRes.exitCode).toBe(1);
     expect(missingPathRes.output).toContain('Missing file path for --screenshot');
   });
+
+  it('formatGitHubPrComment renders passing multi-viewport reports with custom title and url', () => {
+    const mobileClean: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 10,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0,
+      cls: [],
+      overflow: [],
+      sticky: [],
+      stacking: [],
+      totalIssues: 0,
+    };
+
+    const desktopClean: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 11,
+      viewport: { width: 1280, height: 800 },
+      clsTotal: 0.03,
+      cls: [],
+      overflow: [],
+      sticky: [],
+      stacking: [],
+      totalIssues: 0,
+    };
+
+    const md = formatGitHubPrComment([mobileClean, desktopClean], {
+      title: 'Storefront Layout Gate',
+      url: 'https://preview-99.example.com/cart',
+    });
+
+    expect(md).toContain('## ✅ Storefront Layout Gate Passed');
+    expect(md).toContain('**URL:** `https://preview-99.example.com/cart`');
+    expect(md).toContain('**Max CLS:** `0.1`');
+    expect(md).toContain('0 issues across 2 viewports');
+    expect(md).toContain('| 375x812 | 0.000 | 0 | 0 | 0 | ✅ Pass |');
+    expect(md).toContain('| 1280x800 | 0.030 | 0 | 0 | 0 | ✅ Pass |');
+    expect(md).toContain('<summary>Layout Scan Diagnostics (0 issues)</summary>');
+    expect(md).toContain('No layout bugs detected.');
+
+    const emptyMd = formatGitHubPrComment([], { title: 'Empty Gate' });
+    expect(emptyMd).toContain('## ⚠️ Empty Gate — No Reports');
+  });
+
+  it('captureAnnotatedScreenshot handles missing screenshot, cleanup: false, and cleans up overlay when page.screenshot throws', async () => {
+    const offender = document.createElement('div');
+    offender.id = 'ov-throw-target';
+    mockRect(offender, { left: 0, top: 20, width: 460, height: 50 });
+    document.body.appendChild(offender);
+
+    const report: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 1,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0,
+      cls: [],
+      overflow: [
+        {
+          type: 'overflow',
+          selector: '#ov-throw-target',
+          overflowPx: 85,
+          direction: 'right',
+          rect: { left: 0, right: 460, width: 460 },
+          viewportWidth: 375,
+          message: 'Overflows viewport',
+          suggestedFix: 'Set max-width: 100%',
+        },
+      ],
+      sticky: [],
+      stacking: [],
+      totalIssues: 1,
+    };
+
+    const evaluateSpy = vi.fn(async (fn: (arg: never) => unknown, arg?: unknown) =>
+      fn(arg as never),
+    );
+    const noShotPage: PageLike = {
+      evaluate: evaluateSpy as PageLike['evaluate'],
+    };
+    expect(await captureAnnotatedScreenshot(noShotPage, report)).toBeNull();
+    expect(evaluateSpy).not.toHaveBeenCalled();
+    expect(document.getElementById('__layout-scan-screenshot-overlay')).toBeNull();
+
+    // cleanup: false preserves injected overlay after screenshot succeeds
+    const okBytes = new Uint8Array([1, 2, 3]);
+    const preservePage: PageLike = {
+      evaluate: async (fn, arg) => fn(arg as never),
+      screenshot: async () => okBytes,
+    };
+    expect(
+      await captureAnnotatedScreenshot(preservePage, report, undefined, {
+        cleanup: false,
+      }),
+    ).toEqual(okBytes);
+    expect(document.getElementById('__layout-scan-screenshot-overlay')).not.toBeNull();
+    document.getElementById('__layout-scan-screenshot-overlay')?.remove();
+
+    // When page.screenshot() throws with default cleanup, finally still removes the overlay
+    let sawOverlayBeforeThrow = false;
+    const throwingPage: PageLike = {
+      evaluate: async (fn, arg) => fn(arg as never),
+      screenshot: async () => {
+        sawOverlayBeforeThrow =
+          document.getElementById('__layout-scan-screenshot-overlay') !== null;
+        throw new Error('Screenshot buffer timeout');
+      },
+    };
+    await expect(captureAnnotatedScreenshot(throwingPage, report)).rejects.toThrow(
+      'Screenshot buffer timeout',
+    );
+    expect(sawOverlayBeforeThrow).toBe(true);
+    expect(document.getElementById('__layout-scan-screenshot-overlay')).toBeNull();
+
+    // When cleanup: false and page.screenshot() throws, overlay remains intact
+    await expect(
+      captureAnnotatedScreenshot(throwingPage, report, undefined, { cleanup: false }),
+    ).rejects.toThrow('Screenshot buffer timeout');
+    expect(document.getElementById('__layout-scan-screenshot-overlay')).not.toBeNull();
+  });
+
+  it('CLI --max-cls 0 enforces strict failure threshold and --json preserves single vs multi-viewport shapes', async () => {
+    const cleanMobile: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 1,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0,
+      cls: [],
+      overflow: [],
+      sticky: [],
+      stacking: [],
+      totalIssues: 0,
+    };
+    const microShiftDesktop: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 2,
+      viewport: { width: 1280, height: 800 },
+      clsTotal: 0.001,
+      cls: [],
+      overflow: [],
+      sticky: [],
+      stacking: [],
+      totalIssues: 0,
+    };
+
+    // Multi-viewport --json shape returns AuditUrlResult { url, passed, maxCls, reports }
+    const multiRes = await runCliAsync(
+      ['check', 'http://localhost:3000', '--max-cls', '0', '--json'],
+      {
+        auditUrl: async (opts) => {
+          expect(opts.maxCls).toBe(0);
+          expect(opts.viewports).toHaveLength(2);
+          return {
+            url: opts.url,
+            passed: false,
+            maxCls: opts.maxCls ?? 0.1,
+            reports: [cleanMobile, microShiftDesktop],
+          };
+        },
+      },
+    );
+    expect(multiRes.exitCode).toBe(1);
+    const multiJson = JSON.parse(multiRes.output) as {
+      url: string;
+      passed: boolean;
+      maxCls: number;
+      reports: LayoutReport[];
+    };
+    expect(multiJson.url).toBe('http://localhost:3000');
+    expect(multiJson.passed).toBe(false);
+    expect(multiJson.maxCls).toBe(0);
+    expect(multiJson.reports).toHaveLength(2);
+    expect(multiJson.reports[1]?.clsTotal).toBe(0.001);
+
+    // Single-viewport --json shape returns a single LayoutReport object
+    const singleRes = await runCliAsync(
+      ['check', 'http://localhost:3000', '--mobile', '--max-cls=0', '--json'],
+      {
+        auditUrl: async (opts) => {
+          expect(opts.maxCls).toBe(0);
+          expect(opts.viewports).toHaveLength(1);
+          return {
+            url: opts.url,
+            passed: true,
+            maxCls: opts.maxCls ?? 0.1,
+            reports: [cleanMobile],
+          };
+        },
+      },
+    );
+    expect(singleRes.exitCode).toBe(0);
+    const singleJson = JSON.parse(singleRes.output) as LayoutReport & {
+      reports?: unknown;
+    };
+    expect(singleJson.reports).toBeUndefined();
+    expect(singleJson.viewport).toEqual({ width: 375, height: 812 });
+    expect(singleJson.clsTotal).toBe(0);
+
+    // Strict maxCls: 0 also fails PR comment and expectNoLayoutBugs on any non-zero CLS
+    const strictPr = formatGitHubPrComment(microShiftDesktop, { maxCls: 0 });
+    expect(strictPr).toContain('## ❌ layout-scan Failed');
+    expect(strictPr).toContain('**Max CLS:** `0`');
+    expect(strictPr).toContain('| 1280x800 | 0.001 | 0 | 0 | 0 | ❌ Fail |');
+
+    const shiftedEl = document.createElement('div');
+    shiftedEl.id = 'micro-cls';
+    document.body.appendChild(shiftedEl);
+    mockRect(shiftedEl, { width: 200, height: 40 });
+    vi.spyOn(performance, 'getEntriesByType').mockImplementation((type: string) => {
+      if (type !== 'layout-shift') return [];
+      return [
+        {
+          name: 'layout-shift',
+          entryType: 'layout-shift',
+          startTime: 100,
+          duration: 0,
+          value: 0.001,
+          hadRecentInput: false,
+          sources: [
+            {
+              node: shiftedEl,
+              previousRect: { x: 0, y: 0, width: 200, height: 40 },
+              currentRect: { x: 0, y: 4, width: 200, height: 40 },
+            },
+          ],
+          toJSON: () => ({}),
+        } as unknown as PerformanceEntry,
+      ];
+    });
+    const mockPage: PageLike = { evaluate: async (fn, arg) => fn(arg as never) };
+    await expect(expectNoLayoutBugs(mockPage, { maxCls: 0 })).rejects.toThrow(/## CLS/);
+
+    const badCls = await runCliAsync(['check', 'http://localhost:3000', '--max-cls', '-0.1']);
+    expect(badCls.exitCode).toBe(1);
+    expect(badCls.output).toContain('Invalid --max-cls value: -0.1');
+  });
 });
