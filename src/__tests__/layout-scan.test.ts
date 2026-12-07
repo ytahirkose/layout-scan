@@ -7,12 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeClsScore,
   diagnoseStackingContext,
+  diffLayoutReports,
   extractReactSource,
   findBrokenSticky,
   findOverflowElements,
   findTrappedZIndexElements,
+  formatDiffForAgent,
   formatForAgent,
   formatGitHubPrComment,
+  formatSarif,
   getSelectorPath,
   getStackingContextReason,
   isBrowser,
@@ -22,6 +25,8 @@ import {
   scanLayout,
   startLayoutScan,
   stopLayoutScan,
+  type LayoutReportDiff,
+  type SarifLog,
 } from '../index';
 import {
   auditPageLayout,
@@ -1434,8 +1439,9 @@ describe('layout-scan', () => {
   it('CLI prints help, --ci, --snippet, --agent-prompt, --bookmarklet, --version, and rejects unknown flags', () => {
     const help = runCli(['--help']);
     expect(help.exitCode).toBe(0);
-    expect(help.output).toContain('layout-scan v1.1.0');
+    expect(help.output).toContain('layout-scan v1.2.0');
     expect(help.output).toContain('check <url>');
+    expect(help.output).toContain('--format <fmt>');
     expect(help.output).toContain('--pr-comment');
     expect(help.output).toContain('--screenshot');
     expect(help.output).toContain('mcp');
@@ -1462,7 +1468,7 @@ describe('layout-scan', () => {
 
     const version = runCli(['--version']);
     expect(version.exitCode).toBe(0);
-    expect(version.output.trim()).toBe('layout-scan v1.1.0');
+    expect(version.output.trim()).toBe('layout-scan v1.2.0');
 
     const bad = runCli(['--nope']);
     expect(bad.exitCode).toBe(1);
@@ -1487,7 +1493,7 @@ describe('layout-scan', () => {
         const stdout = execFileSync(process.execPath, [binLink, '--version'], {
           encoding: 'utf8',
         });
-        expect(stdout.trim()).toBe('layout-scan v1.1.0');
+        expect(stdout.trim()).toBe('layout-scan v1.2.0');
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1562,7 +1568,7 @@ describe('layout-scan', () => {
     });
     expect(init?.result).toMatchObject({
       protocolVersion: '2025-03-26',
-      serverInfo: { name: 'layout-scan', version: '1.1.0' },
+      serverInfo: { name: 'layout-scan', version: '1.2.0' },
     });
 
     const notif = await handleMcpMessage({
@@ -2163,5 +2169,283 @@ describe('layout-scan', () => {
     const badCls = await runCliAsync(['check', 'http://localhost:3000', '--max-cls', '-0.1']);
     expect(badCls.exitCode).toBe(1);
     expect(badCls.output).toContain('Invalid --max-cls value: -0.1');
+  });
+
+  it('diffLayoutReports and formatDiffForAgent detect regressions, resolutions, unchanged issues, and CLS deltas', () => {
+    const baseOverflow = {
+      type: 'overflow' as const,
+      selector: '#persisting-table',
+      overflowPx: 20,
+      direction: 'right' as const,
+      rect: { left: 0, right: 395, width: 395 },
+      viewportWidth: 375,
+      message: 'Table overflows',
+      suggestedFix: 'Wrap #persisting-table in overflow-x: auto.',
+    };
+    const resolvedSticky = {
+      type: 'sticky' as const,
+      selector: '#old-sticky',
+      reason: 'ancestor-overflow' as const,
+      blockingSelector: '#old-shell',
+      overflowProperty: 'overflow',
+      overflowValue: 'hidden',
+      message: 'Blocked sticky',
+      suggestedFix: 'Use overflow: clip on #old-shell.',
+    };
+    const addedStacking = {
+      type: 'stacking' as const,
+      selector: '#new-dropdown',
+      zIndex: 999,
+      severity: 'high' as const,
+      trappedBySelector: '#card-transform',
+      trappedByReason: 'transform',
+      trappedByProperty: 'transform',
+      trappedByValue: 'translateZ(0)',
+      trappedByZIndex: 'auto',
+      stackingChain: [],
+      message: 'Dropdown trapped',
+      suggestedFix: 'Move #new-dropdown outside #card-transform.',
+    };
+
+    const baseline: LayoutReport = {
+      url: 'http://localhost:3000/checkout',
+      timestamp: 1000,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0.02,
+      cls: [],
+      overflow: [baseOverflow],
+      sticky: [resolvedSticky],
+      stacking: [],
+      totalIssues: 2,
+    };
+
+    const current: LayoutReport = {
+      url: 'http://localhost:3000/checkout',
+      timestamp: 2000,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0.14,
+      cls: [],
+      overflow: [{ ...baseOverflow, overflowPx: 24 }],
+      sticky: [],
+      stacking: [addedStacking],
+      totalIssues: 2,
+    };
+
+    const diff: LayoutReportDiff = diffLayoutReports(baseline, current);
+    expect(diff.overflow.added).toHaveLength(0);
+    expect(diff.overflow.unchanged).toHaveLength(1);
+    expect(diff.sticky.resolved).toHaveLength(1);
+    expect(diff.stacking.added).toHaveLength(1);
+    expect(diff.addedCount).toBe(1);
+    expect(diff.resolvedCount).toBe(1);
+    expect(diff.unchangedCount).toBe(1);
+    expect(diff.clsDelta).toBe(0.12);
+    expect(diff.clsRegressed).toBe(true);
+    expect(diff.hasRegressions).toBe(true);
+
+    const agentText = formatDiffForAgent(diff);
+    expect(agentText).toContain('[layout-scan diff]');
+    expect(agentText).toContain('+1 new, -1 resolved, 1 persisting');
+    expect(agentText).toContain('[CLS REGRESSION]');
+    expect(agentText).toContain('## NEW REGRESSIONS');
+    expect(agentText).toContain('#new-dropdown');
+    expect(agentText).toContain('## RESOLVED');
+    expect(agentText).toContain('#old-sticky');
+
+    // Identical reports have no regressions
+    const cleanDiff = diffLayoutReports(baseline, baseline);
+    expect(cleanDiff.hasRegressions).toBe(false);
+    expect(cleanDiff.clsRegressed).toBe(false);
+    expect(cleanDiff.clsDelta).toBe(0);
+    expect(formatDiffForAgent(cleanDiff)).toContain('No layout regressions or changes detected.');
+
+    // Custom clsRegressionThreshold respects small CLS bumps when lowered
+    const sensitiveClsDiff = diffLayoutReports(
+      baseline,
+      { ...baseline, clsTotal: 0.04 },
+      { clsRegressionThreshold: 0.01 },
+    );
+    expect(sensitiveClsDiff.clsDelta).toBe(0.02);
+    expect(sensitiveClsDiff.clsRegressed).toBe(true);
+    expect(sensitiveClsDiff.hasRegressions).toBe(true);
+  });
+
+  it('formatSarif produces SARIF 2.1.0 output with all 4 rules, React locations, URL fallback, and properties', () => {
+    const report: LayoutReport = {
+      url: 'https://app.example.com/pricing',
+      timestamp: 1234,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0.16,
+      cls: [
+        {
+          type: 'cls',
+          value: 0.16,
+          startTime: 450,
+          hadRecentInput: false,
+          sources: [
+            {
+              selector: '#promo-banner',
+              previousRect: { x: 0, y: 0, width: 375, height: 0 },
+              currentRect: { x: 0, y: 0, width: 375, height: 80 },
+              dx: 0,
+              dy: 80,
+              reactSource: {
+                componentName: 'PromoBanner',
+                fileName: 'src/components/PromoBanner.tsx',
+                lineNumber: 18,
+                columnNumber: 5,
+              },
+            },
+          ],
+          message: 'Banner shifted layout by 80px',
+          suggestedFix: 'Reserve min-height: 80px on #promo-banner.',
+        },
+      ],
+      overflow: [
+        {
+          type: 'overflow',
+          selector: '#pricing-table',
+          overflowPx: 48,
+          direction: 'right',
+          rect: { left: 0, right: 423, width: 423 },
+          viewportWidth: 375,
+          message: 'Pricing table overflows viewport by 48px',
+          suggestedFix: 'Add overflow-x: auto to wrapper.',
+        },
+      ],
+      sticky: [
+        {
+          type: 'sticky',
+          selector: '#plan-header',
+          reason: 'ancestor-overflow',
+          blockingSelector: '#page-shell',
+          overflowProperty: 'overflow',
+          overflowValue: 'hidden',
+          reactSource: {
+            componentName: 'PlanHeader',
+            fileName: 'src/components/PlanHeader.tsx',
+            lineNumber: 42,
+          },
+          message: 'Sticky header blocked by #page-shell overflow: hidden',
+          suggestedFix: 'Change #page-shell to overflow: clip.',
+        },
+      ],
+      stacking: [
+        {
+          type: 'stacking',
+          selector: '#tooltip',
+          zIndex: 9999,
+          severity: 'high',
+          trappedBySelector: '#hero-card',
+          trappedByReason: 'transform',
+          trappedByProperty: 'transform',
+          trappedByValue: 'translateY(0)',
+          trappedByZIndex: 'auto',
+          stackingChain: [],
+          message: 'Tooltip trapped inside #hero-card',
+          suggestedFix: 'Portal #tooltip to document.body.',
+        },
+      ],
+      totalIssues: 4,
+    };
+
+    const sarif: SarifLog = formatSarif(report, { toolVersion: '1.2.0' });
+    expect(sarif.version).toBe('2.1.0');
+    expect(sarif.$schema).toContain('sarif-schema-2.1.0.json');
+    expect(sarif.runs).toHaveLength(1);
+
+    const driver = sarif.runs[0]!.tool.driver;
+    expect(driver.name).toBe('layout-scan');
+    expect(driver.version).toBe('1.2.0');
+    expect(driver.rules.map((r) => r.id)).toEqual([
+      'layout-scan/overflow',
+      'layout-scan/broken-sticky',
+      'layout-scan/trapped-z-index',
+      'layout-scan/cls',
+    ]);
+
+    const results = sarif.runs[0]!.results;
+    expect(results).toHaveLength(4);
+
+    // Overflow without React source falls back to report.url
+    const overflowRes = results.find((r) => r.ruleId === 'layout-scan/overflow')!;
+    expect(overflowRes.level).toBe('error');
+    expect(overflowRes.locations[0]?.physicalLocation.artifactLocation.uri).toBe(
+      'https://app.example.com/pricing',
+    );
+    expect(overflowRes.properties.overflowPx).toBe(48);
+
+    // Sticky with React source uses fileName + startLine + logicalLocations
+    const stickyRes = results.find((r) => r.ruleId === 'layout-scan/broken-sticky')!;
+    expect(stickyRes.level).toBe('warning');
+    expect(stickyRes.locations[0]?.physicalLocation.artifactLocation.uri).toBe(
+      'src/components/PlanHeader.tsx',
+    );
+    expect(stickyRes.locations[0]?.physicalLocation.region?.startLine).toBe(42);
+    expect(stickyRes.locations[0]?.logicalLocations?.[0]?.name).toBe('PlanHeader');
+
+    // Stacking high severity maps to error
+    const stackingRes = results.find((r) => r.ruleId === 'layout-scan/trapped-z-index')!;
+    expect(stackingRes.level).toBe('error');
+    expect(stackingRes.properties.trappedBySelector).toBe('#hero-card');
+
+    // CLS includes startLine + startColumn and clsValue property
+    const clsRes = results.find((r) => r.ruleId === 'layout-scan/cls')!;
+    expect(clsRes.level).toBe('error');
+    expect(clsRes.locations[0]?.physicalLocation.region).toEqual({
+      startLine: 18,
+      startColumn: 5,
+    });
+    expect(clsRes.properties.clsValue).toBe(0.16);
+  });
+
+  it('CLI check supports --format sarif and validates invalid --format values', async () => {
+    const failingReport: LayoutReport = {
+      url: 'http://localhost:3000',
+      timestamp: 1,
+      viewport: { width: 375, height: 812 },
+      clsTotal: 0,
+      cls: [],
+      overflow: [
+        {
+          type: 'overflow',
+          selector: '#wide-el',
+          overflowPx: 30,
+          direction: 'right',
+          rect: { left: 0, right: 405, width: 405 },
+          viewportWidth: 375,
+          message: 'Wide element overflows',
+          suggestedFix: 'Set max-width: 100%',
+        },
+      ],
+      sticky: [],
+      stacking: [],
+      totalIssues: 1,
+    };
+
+    const sarifRes = await runCliAsync(
+      ['check', 'http://localhost:3000', '--mobile', '--format', 'sarif'],
+      {
+        auditUrl: async (opts) => ({
+          url: opts.url,
+          passed: false,
+          maxCls: 0.1,
+          reports: [failingReport],
+        }),
+      },
+    );
+    expect(sarifRes.exitCode).toBe(1);
+    const parsedSarif = JSON.parse(sarifRes.output) as SarifLog;
+    expect(parsedSarif.version).toBe('2.1.0');
+    expect(parsedSarif.runs[0]?.results).toHaveLength(1);
+    expect(parsedSarif.runs[0]?.results[0]?.ruleId).toBe('layout-scan/overflow');
+
+    const badFormat = await runCliAsync([
+      'check',
+      'http://localhost:3000',
+      '--format=xml',
+    ]);
+    expect(badFormat.exitCode).toBe(1);
+    expect(badFormat.output).toContain('Invalid --format value');
   });
 });

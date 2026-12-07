@@ -301,3 +301,20 @@ export interface PageLike {
   /** Optional Playwright/Puppeteer screenshot helper. */
   screenshot?: (options?: PageScreenshotOptions) => Promise<Uint8Array | Buffer>;
 }
+
+export type {
+  DiffCategoryResult,
+  DiffLayoutReportsOptions,
+  LayoutReportDiff,
+} from './core/diff';
+export type {
+  FormatSarifOptions,
+  SarifLevel,
+  SarifLocation,
+  SarifLog,
+  SarifMessage,
+  SarifResult,
+  SarifRule,
+  SarifRuleId,
+  SarifRun,
+} from './core/sarif';

@@ -11,6 +11,7 @@ import {
   type PageAuditInput,
 } from './core/page-audit';
 import { formatGitHubPrComment } from './core/pr-comment';
+import { formatSarif } from './core/sarif';
 import {
   getInjectAnnotationOverlayExpression,
   getRemoveAnnotationOverlayExpression,
@@ -82,7 +83,7 @@ const SUPPORTED_MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const HELP_TEXT = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
 
 Usage:
-  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--json] [--pr-comment] [--screenshot <path>]
+  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--format agent|json|pr-comment|sarif] [--json] [--pr-comment] [--screenshot <path>]
   npx layout-scan mcp
   npx layout-scan [options]
 
@@ -95,6 +96,7 @@ Check Options:
   --desktop            Audit desktop viewport (1280x800)
   --max-cls <n>        Maximum allowed CLS session score (default: 0.1)
   --wait-cls <ms>      Wait duration after load to observe CLS shifts (default: 250)
+  --format <fmt>       Output format: agent (default), json, pr-comment, or sarif
   --json               Emit machine-readable JSON output
   --pr-comment         Emit GitHub Pull Request Markdown summary comment
   --screenshot <path>  Capture annotated PNG screenshot highlighting bugs to <path>
@@ -725,6 +727,8 @@ export async function auditUrlWithBrowser(
   return { url, passed, maxCls, reports };
 }
 
+export type CheckOutputFormat = 'agent' | 'json' | 'pr-comment' | 'sarif';
+
 function parseCheckArgs(argv: string[]):
   | {
       ok: true;
@@ -732,6 +736,7 @@ function parseCheckArgs(argv: string[]):
       viewports: ViewportSpec[];
       maxCls: number;
       waitForClsMs: number;
+      format: CheckOutputFormat;
       json: boolean;
       prComment: boolean;
       screenshotPath?: string;
@@ -742,6 +747,7 @@ function parseCheckArgs(argv: string[]):
   let desktop = false;
   let maxCls = 0.1;
   let waitForClsMs = 250;
+  let format: CheckOutputFormat | undefined;
   let json = false;
   let prComment = false;
   let screenshotPath: string | undefined;
@@ -755,8 +761,29 @@ function parseCheckArgs(argv: string[]):
       desktop = true;
     } else if (arg === '--json') {
       json = true;
+      format = 'json';
     } else if (arg === '--pr-comment') {
       prComment = true;
+      format = 'pr-comment';
+    } else if (arg === '--format' || arg.startsWith('--format=')) {
+      const raw = arg.includes('=')
+        ? arg.slice('--format='.length)
+        : argv[++i];
+      const normalized = raw?.trim();
+      if (
+        normalized !== 'agent' &&
+        normalized !== 'json' &&
+        normalized !== 'pr-comment' &&
+        normalized !== 'sarif'
+      ) {
+        return {
+          ok: false,
+          error: `Invalid --format value: ${String(raw ?? '')} (expected agent, json, pr-comment, or sarif)`,
+        };
+      }
+      format = normalized;
+      json = normalized === 'json';
+      prComment = normalized === 'pr-comment';
     } else if (arg === '--screenshot' || arg.startsWith('--screenshot=')) {
       const raw = arg.includes('=')
         ? arg.slice('--screenshot='.length)
@@ -807,6 +834,7 @@ function parseCheckArgs(argv: string[]):
     viewports,
     maxCls,
     waitForClsMs,
+    format: format ?? 'agent',
     json,
     prComment,
     screenshotPath,
@@ -868,19 +896,22 @@ export async function runCliAsync(
         screenshotPath: parsed.screenshotPath,
       });
 
-      const output = parsed.prComment
-        ? `${formatGitHubPrComment(result.reports, {
-            url: result.url || parsed.url,
-            maxCls: result.maxCls,
-            screenshotUrl: parsed.screenshotPath,
-          })}\n`
-        : parsed.json
-          ? `${JSON.stringify(
-              result.reports.length === 1 ? result.reports[0] : result,
-              null,
-              2,
-            )}\n`
-          : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
+      const output =
+        parsed.format === 'sarif'
+          ? `${JSON.stringify(formatSarif(result.reports), null, 2)}\n`
+          : parsed.format === 'pr-comment' || parsed.prComment
+            ? `${formatGitHubPrComment(result.reports, {
+                url: result.url || parsed.url,
+                maxCls: result.maxCls,
+                screenshotUrl: parsed.screenshotPath,
+              })}\n`
+            : parsed.format === 'json' || parsed.json
+              ? `${JSON.stringify(
+                  result.reports.length === 1 ? result.reports[0] : result,
+                  null,
+                  2,
+                )}\n`
+              : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
 
       return { exitCode: result.passed ? 0 : 1, output };
     } catch (error) {

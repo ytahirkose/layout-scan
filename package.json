@@ -1,6 +1,6 @@
 {
   "name": "layout-scan",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, and broken position: sticky — with Agent root-cause export, MCP server, CLI URL checker, and Playwright CI assertions.",
   "type": "module",
   "main": "./dist/index.cjs",
