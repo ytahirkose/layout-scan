@@ -9,7 +9,7 @@ import type { StickyIssue } from '../types';
  */
 export function findBrokenSticky(
   root: Element | Document = document,
-  maxDepth = 50,
+  maxDepth = 200,
 ): StickyIssue[] {
   return layoutEngine.findBrokenSticky(root, maxDepth);
 }

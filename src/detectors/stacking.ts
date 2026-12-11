@@ -47,7 +47,7 @@ export function diagnoseStackingContextDetailed(el: Element): DetailedStackingDi
  */
 export function findTrappedZIndexElements(
   root: Element | Document = document,
-  maxDepth = 50,
+  maxDepth = 200,
   minZIndexThreshold = 50,
 ): StackingIssue[] {
   return layoutEngine.findTrappedZIndexElements(root, maxDepth, minZIndexThreshold);

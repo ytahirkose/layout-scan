@@ -6,12 +6,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { formatForAgent } from './core/agent-format';
 import {
+  DEFAULT_PAGE_AUDIT_MAX_DEPTH,
   evaluatePageWithPageLike,
   getBrowserAuditExpression,
   type PageAuditInput,
 } from './core/page-audit';
 import { formatGitHubPrComment } from './core/pr-comment';
 import { formatSarif } from './core/sarif';
+import { isLayoutReportFailing } from './core/verdict';
 import {
   getInjectAnnotationOverlayExpression,
   getRemoveAnnotationOverlayExpression,
@@ -47,6 +49,14 @@ export interface AuditUrlResult {
 export interface CliResult {
   exitCode: number;
   output: string;
+  /**
+   * Stream `output` belongs on. Reports (agent/json/pr-comment/sarif) always go to `stdout`
+   * — even when the audit fails — so `--format sarif > results.sarif` works; usage and runtime
+   * errors go to `stderr`. When omitted: `stdout` for exit code 0, `stderr` otherwise.
+   */
+  stream?: 'stdout' | 'stderr';
+  /** Optional diagnostic line(s) for `stderr` printed in addition to `output`. */
+  diagnostics?: string;
 }
 
 export interface CliRuntimeDeps {
@@ -73,6 +83,16 @@ export interface JsonRpcResponse {
 
 export interface McpServerDeps {
   auditUrl?: (options: AuditUrlOptions) => Promise<AuditUrlResult>;
+  /**
+   * Allow `file://` URLs in the `audit_url` tool. Defaults to `false` (only http/https), or
+   * `true` when started with `layout-scan mcp --allow-file-urls` / `LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1`.
+   */
+  allowFileUrls?: boolean;
+  /**
+   * Optional hostname allowlist for `audit_url` (e.g. `['localhost', '127.0.0.1']`). Empty or
+   * omitted = any host. Set via `layout-scan mcp --allowed-hosts a,b` / `LAYOUT_SCAN_MCP_ALLOWED_HOSTS`.
+   */
+  allowedHosts?: string[];
 }
 
 const MOBILE_VIEWPORT: ViewportSpec = { name: 'mobile', width: 375, height: 812 };
@@ -83,8 +103,8 @@ const SUPPORTED_MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const HELP_TEXT = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
 
 Usage:
-  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--format agent|json|pr-comment|sarif] [--json] [--pr-comment] [--screenshot <path>]
-  npx layout-scan mcp
+  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+  npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
   npx layout-scan [options]
 
 Commands:
@@ -99,7 +119,17 @@ Check Options:
   --format <fmt>       Output format: agent (default), json, pr-comment, or sarif
   --json               Emit machine-readable JSON output
   --pr-comment         Emit GitHub Pull Request Markdown summary comment
+  --output <file>      Write the report to <file> instead of stdout (exit code unchanged)
   --screenshot <path>  Capture annotated PNG screenshot highlighting bugs to <path>
+  --screenshot-url <u> Public image URL embedded in --pr-comment output (local paths are
+                       mentioned as an artifact name instead of a broken image embed)
+
+  The report is always written to stdout (or --output); errors go to stderr. Exit code is 1
+  when layout bugs are found, so use \`... > report.sarif || STATUS=$?\` under \`bash -e\`.
+
+MCP Options:
+  --allow-file-urls    Allow file:// URLs in audit_url (default: http/https only)
+  --allowed-hosts <l>  Comma-separated hostname allowlist for audit_url (default: any host)
 
 Snippet / Setup Options:
   --snippet            Print 1-line browser / React setup snippet
@@ -186,13 +216,16 @@ function normalizeCheckUrl(rawUrl: string): string {
 }
 
 function doesReportFail(report: LayoutReport, maxCls: number): boolean {
-  const clsFailed = maxCls === 0 ? report.clsTotal > 0 : report.clsTotal > maxCls;
-  return (
-    report.overflow.length > 0 ||
-    report.sticky.length > 0 ||
-    report.stacking.length > 0 ||
-    clsFailed
-  );
+  return isLayoutReportFailing(report, { maxCls });
+}
+
+function hasNativeWebSocket(): boolean {
+  return typeof (globalThis as { WebSocket?: unknown }).WebSocket === 'function';
+}
+
+function missingWebSocketMessage(): string {
+  const nodeVersion = typeof process !== 'undefined' ? process.versions?.node : 'unknown';
+  return `The zero-dependency Chrome/Edge fallback needs a built-in WebSocket (Node >= 22; Node 21 with --experimental-websocket), but this is Node ${nodeVersion}. Either upgrade Node or install Playwright: \`npm i -D playwright && npx playwright install chromium\`.`;
 }
 
 interface PlaywrightModuleLike {
@@ -369,11 +402,7 @@ class SimpleCdpClient {
   static connect(wsUrl: string): Promise<SimpleCdpClient> {
     const WsCtor = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
     if (typeof WsCtor !== 'function') {
-      return Promise.reject(
-        new Error(
-          'Native WebSocket is unavailable in this Node runtime. Upgrade to Node >= 22 or install `playwright` / `playwright-core`.',
-        ),
-      );
+      return Promise.reject(new Error(missingWebSocketMessage()));
     }
 
     return new Promise((resolve, reject) => {
@@ -491,16 +520,14 @@ async function auditViaNodeCdp(
   maxCls: number,
   screenshotPath?: string,
 ): Promise<LayoutReport[]> {
+  if (!hasNativeWebSocket()) {
+    throw new Error(missingWebSocketMessage());
+  }
+
   const browserBin = findBrowserExecutable();
   if (!browserBin) {
     throw new Error(
       'No headless browser found. Install Playwright (`npm i -D playwright && npx playwright install chromium`) or Chrome/Chromium/Edge, or set `CHROME_PATH`.',
-    );
-  }
-
-  if (typeof (globalThis as { WebSocket?: unknown }).WebSocket !== 'function') {
-    throw new Error(
-      'Node >= 22 (built-in WebSocket) or `playwright` / `playwright-core` is required for `layout-scan check`.',
     );
   }
 
@@ -574,7 +601,11 @@ async function auditViaNodeCdp(
         });
 
         const loaded = client.waitForEvent('Page.loadEventFired', 25_000);
-        await client.send('Page.navigate', { url });
+        const nav = await client.send<{ errorText?: string }>('Page.navigate', { url });
+        if (nav?.errorText) {
+          // e.g. net::ERR_CONNECTION_REFUSED — never audit Chrome's error page as if it were the app.
+          throw new Error(`Navigation to ${url} failed: ${nav.errorText}`);
+        }
         await loaded;
 
         const evalRes = await client.send<{
@@ -659,7 +690,7 @@ export async function auditUrlWithBrowser(
   const auditInput: PageAuditInput = {
     overflowTolerance: options.overflowTolerance ?? 1,
     minZIndexThreshold: options.minZIndexThreshold ?? 50,
-    maxDepth: options.maxDepth ?? 50,
+    maxDepth: options.maxDepth ?? DEFAULT_PAGE_AUDIT_MAX_DEPTH,
     waitForClsMs: options.waitForClsMs ?? 250,
   };
 
@@ -673,43 +704,48 @@ export async function auditUrlWithBrowser(
     let browser: Awaited<ReturnType<LaunchFn>> | null = null;
     try {
       browser = await pw.chromium.launch({ headless: true });
-      const pwReports: LayoutReport[] = [];
-      for (const vp of viewports) {
-        const page = await browser.newPage({
-          viewport: { width: vp.width, height: vp.height },
-        });
-        try {
-          await page.setViewportSize?.({ width: vp.width, height: vp.height });
-          await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
-          const report = await evaluatePageWithPageLike(page, auditInput);
-          pwReports.push(report);
-
-          const failed = doesReportFail(report, maxCls);
-          if (
-            screenshotPath &&
-            (!capturedScreenshot || (!capturedFromFailure && failed))
-          ) {
-            const bytes = await captureAnnotatedScreenshot(page, report);
-            if (bytes) {
-              capturedScreenshot = bytes;
-              capturedFromFailure = failed;
-            }
-          }
-        } finally {
-          await page.close();
-        }
-      }
-      if (screenshotPath && capturedScreenshot) {
-        writePngFile(screenshotPath, capturedScreenshot);
-      }
-      reports = pwReports;
     } catch {
-      // Fall back to local Chrome/Edge CDP if playwright-core lacked downloaded browsers
-      reports = null;
-      capturedScreenshot = null;
-      capturedFromFailure = false;
-    } finally {
-      await browser?.close().catch(() => undefined);
+      // Playwright is installed but its browser cannot launch (e.g. `playwright-core` without
+      // downloaded browsers): fall back to a locally installed Chrome/Edge via CDP.
+      browser = null;
+    }
+
+    if (browser) {
+      try {
+        const pwReports: LayoutReport[] = [];
+        for (const vp of viewports) {
+          const page = await browser.newPage({
+            viewport: { width: vp.width, height: vp.height },
+          });
+          try {
+            await page.setViewportSize?.({ width: vp.width, height: vp.height });
+            // Navigation / timeout / evaluation errors are real failures: surface them.
+            await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
+            const report = await evaluatePageWithPageLike(page, auditInput);
+            pwReports.push(report);
+
+            const failed = doesReportFail(report, maxCls);
+            if (
+              screenshotPath &&
+              (!capturedScreenshot || (!capturedFromFailure && failed))
+            ) {
+              const bytes = await captureAnnotatedScreenshot(page, report);
+              if (bytes) {
+                capturedScreenshot = bytes;
+                capturedFromFailure = failed;
+              }
+            }
+          } finally {
+            await page.close().catch(() => undefined);
+          }
+        }
+        if (screenshotPath && capturedScreenshot) {
+          writePngFile(screenshotPath, capturedScreenshot);
+        }
+        reports = pwReports;
+      } finally {
+        await browser.close().catch(() => undefined);
+      }
     }
   }
 
@@ -740,6 +776,8 @@ function parseCheckArgs(argv: string[]):
       json: boolean;
       prComment: boolean;
       screenshotPath?: string;
+      screenshotUrl?: string;
+      outputPath?: string;
     }
   | { ok: false; error: string } {
   let url: string | undefined;
@@ -751,6 +789,23 @@ function parseCheckArgs(argv: string[]):
   let json = false;
   let prComment = false;
   let screenshotPath: string | undefined;
+  let screenshotUrl: string | undefined;
+  let outputPath: string | undefined;
+
+  const readValue = (
+    arg: string,
+    flag: string,
+    index: number,
+  ): { value: string | undefined; nextIndex: number } => {
+    if (arg.startsWith(`${flag}=`)) {
+      return { value: arg.slice(flag.length + 1), nextIndex: index };
+    }
+    const next = argv[index + 1];
+    if (next === undefined || next.startsWith('--')) {
+      return { value: undefined, nextIndex: index };
+    }
+    return { value: next, nextIndex: index + 1 };
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -784,6 +839,20 @@ function parseCheckArgs(argv: string[]):
       format = normalized;
       json = normalized === 'json';
       prComment = normalized === 'pr-comment';
+    } else if (arg === '--screenshot-url' || arg.startsWith('--screenshot-url=')) {
+      const { value, nextIndex } = readValue(arg, '--screenshot-url', i);
+      i = nextIndex;
+      if (!value || !value.trim()) {
+        return { ok: false, error: 'Missing URL for --screenshot-url.' };
+      }
+      screenshotUrl = value.trim();
+    } else if (arg === '--output' || arg === '-o' || arg.startsWith('--output=')) {
+      const { value, nextIndex } = readValue(arg, arg === '-o' ? '-o' : '--output', i);
+      i = nextIndex;
+      if (!value || !value.trim()) {
+        return { ok: false, error: 'Missing file path for --output.' };
+      }
+      outputPath = value.trim();
     } else if (arg === '--screenshot' || arg.startsWith('--screenshot=')) {
       const raw = arg.includes('=')
         ? arg.slice('--screenshot='.length)
@@ -838,6 +907,8 @@ function parseCheckArgs(argv: string[]):
     json,
     prComment,
     screenshotPath,
+    screenshotUrl,
+    outputPath,
   };
 }
 
@@ -870,6 +941,7 @@ export function runCli(argv: string[]): CliResult {
   return {
     exitCode: 1,
     output: `Unknown option: ${unknown}\n\n${HELP_TEXT}`,
+    stream: 'stderr',
   };
 }
 
@@ -883,41 +955,69 @@ export async function runCliAsync(
   if (argv[0] === 'check') {
     const parsed = parseCheckArgs(argv.slice(1));
     if (!parsed.ok) {
-      return { exitCode: 1, output: `${parsed.error}\n\n${HELP_TEXT}` };
+      return { exitCode: 1, output: `${parsed.error}\n\n${HELP_TEXT}`, stream: 'stderr' };
     }
 
+    let result: AuditUrlResult;
     try {
       const auditor = deps.auditUrl ?? auditUrlWithBrowser;
-      const result = await auditor({
+      result = await auditor({
         url: parsed.url,
         viewports: parsed.viewports,
         maxCls: parsed.maxCls,
         waitForClsMs: parsed.waitForClsMs,
         screenshotPath: parsed.screenshotPath,
       });
-
-      const output =
-        parsed.format === 'sarif'
-          ? `${JSON.stringify(formatSarif(result.reports), null, 2)}\n`
-          : parsed.format === 'pr-comment' || parsed.prComment
-            ? `${formatGitHubPrComment(result.reports, {
-                url: result.url || parsed.url,
-                maxCls: result.maxCls,
-                screenshotUrl: parsed.screenshotPath,
-              })}\n`
-            : parsed.format === 'json' || parsed.json
-              ? `${JSON.stringify(
-                  result.reports.length === 1 ? result.reports[0] : result,
-                  null,
-                  2,
-                )}\n`
-              : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
-
-      return { exitCode: result.passed ? 0 : 1, output };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n` };
+      return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
     }
+
+    const output =
+      parsed.format === 'sarif'
+        ? `${JSON.stringify(formatSarif(result.reports, { srcRoot: process.cwd() }), null, 2)}\n`
+        : parsed.format === 'pr-comment' || parsed.prComment
+          ? `${formatGitHubPrComment(result.reports, {
+              url: result.url || parsed.url,
+              maxCls: result.maxCls,
+              screenshotUrl: parsed.screenshotUrl,
+              screenshotArtifactName:
+                !parsed.screenshotUrl && parsed.screenshotPath
+                  ? path.basename(parsed.screenshotPath)
+                  : undefined,
+            })}\n`
+          : parsed.format === 'json' || parsed.json
+            ? `${JSON.stringify(
+                result.reports.length === 1 ? result.reports[0] : result,
+                null,
+                2,
+              )}\n`
+            : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
+
+    const exitCode = result.passed ? 0 : 1;
+
+    if (parsed.outputPath) {
+      try {
+        const resolved = path.resolve(parsed.outputPath);
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        fs.writeFileSync(resolved, output, 'utf8');
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        return {
+          exitCode: 1,
+          output: `[layout-scan] Error: failed to write --output file: ${msg}\n`,
+          stream: 'stderr',
+        };
+      }
+      return {
+        exitCode,
+        output: '',
+        stream: 'stdout',
+        diagnostics: `[layout-scan] ${result.passed ? 'PASS' : 'FAIL'} — report written to ${parsed.outputPath}\n`,
+      };
+    }
+
+    return { exitCode, output, stream: 'stdout' };
   }
 
   return runCli(argv);
@@ -933,7 +1033,8 @@ const MCP_TOOLS = [
       properties: {
         url: {
           type: 'string',
-          description: 'HTTP, HTTPS, or file URL to audit (e.g. http://localhost:3000).',
+          description:
+            'HTTP or HTTPS URL to audit (e.g. http://localhost:3000). file:// URLs require the server to be started with --allow-file-urls.',
         },
         viewport: {
           type: 'string',
@@ -983,6 +1084,50 @@ const MCP_TOOLS = [
   },
 ];
 
+function resolveMcpPolicy(deps: McpServerDeps): { allowFileUrls: boolean; allowedHosts: string[] } {
+  const env = typeof process !== 'undefined' ? process.env : {};
+  const envAllowFile = /^(1|true|yes)$/i.test(env.LAYOUT_SCAN_MCP_ALLOW_FILE_URLS ?? '');
+  const envHosts = (env.LAYOUT_SCAN_MCP_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return {
+    allowFileUrls: deps.allowFileUrls ?? envAllowFile,
+    allowedHosts: (deps.allowedHosts ?? envHosts).map((h) => h.trim().toLowerCase()).filter(Boolean),
+  };
+}
+
+/**
+ * Returns an error string when `rawUrl` violates the MCP `audit_url` policy, else `null`.
+ * Default: http/https only, any host. `file://` requires `allowFileUrls`.
+ */
+function checkMcpUrlPolicy(rawUrl: string, deps: McpServerDeps): string | null {
+  let normalized: string;
+  try {
+    normalized = normalizeCheckUrl(rawUrl);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  const parsed = new URL(normalized);
+  const policy = resolveMcpPolicy(deps);
+  if (parsed.protocol === 'file:') {
+    return policy.allowFileUrls
+      ? null
+      : 'file:// URLs are disabled for the MCP server. Restart it with `layout-scan mcp --allow-file-urls` (or LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1) to allow local files.';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return `Unsupported URL protocol "${parsed.protocol}". Use http:// or https://.`;
+  }
+  if (policy.allowedHosts.length > 0) {
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const allowed = policy.allowedHosts.some((h) => h.replace(/^\[|\]$/g, '') === host);
+    if (!allowed) {
+      return `Host "${parsed.hostname}" is not in the MCP allowlist (${policy.allowedHosts.join(', ')}).`;
+    }
+  }
+  return null;
+}
+
 /**
  * Handles a single JSON-RPC 2.0 MCP message (`initialize`, `tools/list`, `tools/call`, `ping`).
  * Returns `null` for notifications (requests without `id`).
@@ -991,6 +1136,14 @@ export async function handleMcpMessage(
   request: JsonRpcRequest,
   deps: McpServerDeps = {},
 ): Promise<JsonRpcResponse | null> {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Request' },
+    };
+  }
+
   const hasId = request.id !== undefined && request.id !== null;
   if (!hasId) {
     return null;
@@ -998,14 +1151,26 @@ export async function handleMcpMessage(
 
   const id = request.id ?? null;
   const method = request.method;
-  const params = request.params ?? {};
+  if (typeof method !== 'string') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32600, message: 'Invalid Request: method must be a string' },
+    };
+  }
+  const params =
+    request.params && typeof request.params === 'object' && !Array.isArray(request.params)
+      ? request.params
+      : {};
 
   if (method === 'initialize') {
     const requestedVersion =
       typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+    // Echo the client's version when we support it; otherwise offer our latest supported version
+    // (the client may then disconnect if it cannot speak it), per the MCP lifecycle spec.
     const protocolVersion = SUPPORTED_MCP_VERSIONS.includes(requestedVersion)
       ? requestedVersion
-      : '2024-11-05';
+      : (SUPPORTED_MCP_VERSIONS[0] as string);
 
     return {
       jsonrpc: '2.0',
@@ -1070,7 +1235,7 @@ export async function handleMcpMessage(
     }
 
     if (toolName === 'audit_url') {
-      const url = typeof args.url === 'string' ? args.url : '';
+      const url = typeof args.url === 'string' ? args.url.trim() : '';
       if (!url) {
         return {
           jsonrpc: '2.0',
@@ -1078,6 +1243,18 @@ export async function handleMcpMessage(
           result: {
             isError: true,
             content: [{ type: 'text', text: 'Missing required argument: url' }],
+          },
+        };
+      }
+
+      const urlPolicyError = checkMcpUrlPolicy(url, deps);
+      if (urlPolicyError) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: `audit_url rejected: ${urlPolicyError}` }],
           },
         };
       }
@@ -1180,10 +1357,26 @@ export function startMcpStdioServer(
       return;
     }
 
-    const response = await handleMcpMessage(msg, deps);
+    let response: JsonRpcResponse | null;
+    try {
+      response = await handleMcpMessage(msg, deps);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const rawId = (msg as { id?: unknown } | null)?.id;
+      response = {
+        jsonrpc: '2.0',
+        id: typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null,
+        error: { code: -32603, message: `Internal error: ${message}` },
+      };
+    }
     if (response) {
       outputStream.write(`${JSON.stringify(response)}\n`);
     }
+  };
+
+  // Never let one failing line poison the sequential chain (which would silently drop all later requests).
+  const enqueue = (line: string) => {
+    chain = chain.then(() => processLine(line)).catch(() => undefined);
   };
 
   inputStream.setEncoding?.('utf8');
@@ -1193,7 +1386,7 @@ export function startMcpStdioServer(
     while (newlineIndex !== -1) {
       const line = buffer.slice(0, newlineIndex);
       buffer = buffer.slice(newlineIndex + 1);
-      chain = chain.then(() => processLine(line));
+      enqueue(line);
       newlineIndex = buffer.indexOf('\n');
     }
   });
@@ -1202,9 +1395,30 @@ export function startMcpStdioServer(
     if (buffer.trim()) {
       const remaining = buffer;
       buffer = '';
-      chain = chain.then(() => processLine(remaining));
+      enqueue(remaining);
     }
   });
+}
+
+/**
+ * Writes a `CliResult` to the correct process streams: reports to stdout (even on failure),
+ * errors and diagnostics to stderr, and sets `process.exitCode`.
+ */
+export function writeCliResult(
+  result: CliResult,
+  stdout: NodeJS.WritableStream = process.stdout,
+  stderr: NodeJS.WritableStream = process.stderr,
+): void {
+  const stream = result.stream ?? (result.exitCode === 0 ? 'stdout' : 'stderr');
+  if (result.output) {
+    (stream === 'stdout' ? stdout : stderr).write(result.output);
+  }
+  if (result.diagnostics) {
+    stderr.write(result.diagnostics);
+  }
+  if (result.exitCode !== 0) {
+    process.exitCode = result.exitCode;
+  }
 }
 
 /**
@@ -1239,15 +1453,32 @@ export function isDirectCliExecution(
 if (isDirectCliExecution()) {
   const argv = process.argv.slice(2);
   if (argv[0] === 'mcp') {
-    startMcpStdioServer();
-  } else {
-    void runCliAsync(argv).then((result) => {
-      if (result.exitCode === 0) {
-        process.stdout.write(result.output);
-      } else {
-        process.stderr.write(result.output);
-        process.exitCode = result.exitCode;
-      }
+    const mcpArgs = argv.slice(1);
+    const hostsFlagIndex = mcpArgs.findIndex(
+      (a) => a === '--allowed-hosts' || a.startsWith('--allowed-hosts='),
+    );
+    const hostsFlag = hostsFlagIndex === -1 ? undefined : mcpArgs[hostsFlagIndex];
+    const hostsRaw = hostsFlag?.includes('=')
+      ? hostsFlag.slice('--allowed-hosts='.length)
+      : hostsFlagIndex === -1
+        ? undefined
+        : mcpArgs[hostsFlagIndex + 1];
+    startMcpStdioServer(process.stdin, process.stdout, {
+      ...(mcpArgs.includes('--allow-file-urls') ? { allowFileUrls: true } : {}),
+      ...(hostsRaw
+        ? { allowedHosts: hostsRaw.split(',').map((h) => h.trim()).filter(Boolean) }
+        : {}),
     });
+  } else {
+    void runCliAsync(argv).then(
+      (result) => {
+        writeCliResult(result);
+      },
+      (error: unknown) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`[layout-scan] Error: ${msg}\n`);
+        process.exitCode = 1;
+      },
+    );
   }
 }

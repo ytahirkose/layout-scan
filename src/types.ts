@@ -62,8 +62,13 @@ export interface StackingDiagnosis {
  */
 export interface StackingIssue {
   type: 'stacking';
-  /** Severity classification (`'high'` when `position: fixed` is captured by an ancestor property). */
-  severity?: 'high' | 'medium';
+  /**
+   * Severity classification: `'high'` when `position: fixed` is captured by an ancestor property;
+   * `'medium'` when a trapped `z-index` has an overlapping competitor painting above its stacking context;
+   * `'low'` when the trap is latent (no overlapping competitor found at scan time). Latent traps do not
+   * fail `expectNoLayoutBugs` / `layout-scan check` unless `failOn.latentStacking` is enabled.
+   */
+  severity?: 'high' | 'medium' | 'low';
   /** Selector of the trapped element. */
   selector: string;
   /** Numeric `z-index` of the trapped element (or `0` for `position: fixed` with `z-index: auto`). */
@@ -80,6 +85,11 @@ export interface StackingIssue {
   trappedByZIndex: string;
   /** Full non-root ancestor stacking context chain. */
   stackingChain: StackingContextInfo[];
+  /**
+   * Selector of an overlapping element that paints above the trapping stacking context
+   * (and therefore above this element regardless of its own `z-index`), when one was found.
+   */
+  competitorSelector?: string;
   /** Optional React source of the trapped element. */
   reactSource?: ReactSourceInfo;
   /** Optional React source of the trapping ancestor. */
@@ -243,7 +253,7 @@ export interface LayoutScanOptions {
   overflowTolerance?: number;
   /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `50`. */
   minZIndexThreshold?: number;
-  /** Maximum DOM traversal depth. Defaults to `50`. */
+  /** Maximum DOM traversal depth (open shadow roots count as one level). Defaults to `200`. */
   maxDepth?: number;
   /** Whether `startLayoutScan` mounts the Shadow DOM diagnostic HUD. Defaults to `true`. */
   overlay?: boolean;
@@ -263,9 +273,12 @@ export interface PlaywrightAuditOptions {
   overflowTolerance?: number;
   /** Minimum `z-index` value considered high enough to flag when trapped. Defaults to `50`. */
   minZIndexThreshold?: number;
-  /** Maximum DOM traversal depth. Defaults to `50`. */
+  /** Maximum DOM traversal depth (open shadow roots count as one level). Defaults to `200`. */
   maxDepth?: number;
-  /** Maximum allowed CLS total before `expectNoLayoutBugs` fails. Defaults to `0.1`. */
+  /**
+   * Maximum allowed CLS total before `expectNoLayoutBugs` fails. Defaults to `0.1`.
+   * `auditPageLayout` never throws; use `isLayoutReportFailing(report, { maxCls })` to get a verdict.
+   */
   maxCls?: number;
   /** Wait duration in milliseconds to observe additional CLS shifts inside the page. Defaults to `0`. */
   waitForClsMs?: number;
@@ -275,6 +288,8 @@ export interface PlaywrightAuditOptions {
     sticky?: boolean;
     stacking?: boolean;
     cls?: boolean;
+    /** Also fail on latent (`severity: 'low'`) stacking traps. Defaults to `false`. */
+    latentStacking?: boolean;
   };
 }
 
@@ -302,10 +317,12 @@ export interface PageLike {
   screenshot?: (options?: PageScreenshotOptions) => Promise<Uint8Array | Buffer>;
 }
 
+export type { LayoutVerdictOptions } from './core/verdict';
 export type {
   DiffCategoryResult,
   DiffLayoutReportsOptions,
   LayoutReportDiff,
+  LayoutReportSetDiff,
 } from './core/diff';
 export type {
   FormatSarifOptions,

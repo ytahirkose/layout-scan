@@ -1,6 +1,6 @@
 # layout-scan Guide & Reference
 
-Complete guide for **`layout-scan` v1.1.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+Complete guide for **`layout-scan` v1.2.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 - **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
@@ -35,7 +35,7 @@ npx layout-scan check http://localhost:3000 --pr-comment --screenshot artifacts/
 ### All CLI Commands & Flags
 
 ```bash
-npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--json] [--pr-comment] [--screenshot <path>]
+npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
 npx layout-scan mcp             # Start stdio MCP server
 npx layout-scan --snippet       # Print 1-line dev setup
 npx layout-scan --ci            # Print Playwright CI guard template
@@ -44,6 +44,11 @@ npx layout-scan --bookmarklet   # Print single-line browser bookmarklet URL
 npx layout-scan --version       # Print version
 npx layout-scan --help          # Show all CLI flags
 ```
+
+Reports are always written to stdout (or `--output <file>`), even when the audit fails; errors go to stderr and the exit code is `1` on layout bugs. `--pr-comment` embeds an image only when `--screenshot-url` is given (a local `--screenshot` path is mentioned as an artifact name). The CDP fallback (no Playwright installed) requires Node >= 22. The MCP server accepts only http/https URLs unless started with `layout-scan mcp --allow-file-urls`; `--allowed-hosts a,b` restricts hosts.
+
+**Scanning scope:** open shadow roots are traversed (selectors use `host >>> inner`), default `maxDepth` is `200`. Iframes (including same-origin) and closed shadow roots are not scanned; audit iframe documents separately. Stacking traps without an overlapping competitor are reported as `severity: 'low'` (latent) and do not fail CI unless `failOn.latentStacking` is set.
+
 
 ---
 
@@ -104,20 +109,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22 # the zero-dependency Chrome fallback needs Node >= 22 (or install playwright)
       - run: npm ci && npm run build
       - name: Start server & audit with PR Markdown + screenshot
         id: scan
         continue-on-error: true
+        # GitHub runs `bash -e`: capture the exit code with `|| STATUS=$?` so the report is still
+        # written and the server is always stopped by the trap.
         run: |
           npm run start -- --port 3000 &
           SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
           npx wait-on http://localhost:3000
+          STATUS=0
           npx layout-scan check http://localhost:3000 \
             --screenshot layout-report.png \
-            --pr-comment > pr-comment.md
-          STATUS=$?
-          kill $SERVER_PID || true
+            --pr-comment --output pr-comment.md || STATUS=$?
           exit $STATUS
       - name: Upload Annotated Screenshot
         if: always()

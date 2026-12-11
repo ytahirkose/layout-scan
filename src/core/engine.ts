@@ -29,6 +29,8 @@ export interface DetailedStackingDiagnosis {
   diagnosis: StackingDiagnosis;
   trappedByElement: Element | null;
   fixedCaptor: { info: StackingContextInfo; element: Element } | null;
+  /** Stacking context element enclosing `trappedByElement` (`null` = root stacking context). */
+  outerContextElement?: Element | null;
 }
 
 export interface ScanContext {
@@ -62,6 +64,9 @@ export interface RawLayoutShiftEntry extends PerformanceEntry {
  * into Playwright `page.evaluate` and Chrome DevTools Protocol `Runtime.evaluate`.
  */
 export function createLayoutEngine() {
+  const DEFAULT_MAX_DEPTH = 200;
+  const COMPETITOR_SEARCH_BUDGET = 4000;
+
   const IGNORED_TAGS = new Set([
     'SCRIPT',
     'STYLE',
@@ -165,11 +170,32 @@ export function createLayoutEngine() {
   const isBrowser = (): boolean =>
     typeof window !== 'undefined' && typeof document !== 'undefined';
 
+  /** Returns the shadow host when `node` is the top of an open/closed shadow tree. */
+  const getShadowHost = (node: Node | null | undefined): Element | null => {
+    if (!node || node.nodeType !== 11) return null;
+    const host = (node as ShadowRoot).host;
+    return host && host.nodeType === 1 ? host : null;
+  };
+
+  /** Flat-tree-ish parent: `parentElement`, or the shadow host for top-level shadow children. */
+  const getComposedParent = (el: Element): Element | null => {
+    if (el.parentElement) return el.parentElement;
+    return getShadowHost(el.parentNode);
+  };
+
   const isIgnoredElement = (el: Element | null | undefined): boolean => {
     if (!el) return true;
     if (IGNORED_TAGS.has(el.tagName.toUpperCase())) return true;
-    if (typeof el.closest === 'function' && el.closest('[data-layout-scan-ignore]')) {
-      return true;
+    let node: Element | null = el;
+    let hops = 0;
+    while (node && hops < 32) {
+      if (typeof node.closest === 'function' && node.closest('[data-layout-scan-ignore]')) {
+        return true;
+      }
+      const rootNode: Node | null =
+        typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+      node = getShadowHost(rootNode);
+      hops++;
     }
     return false;
   };
@@ -210,7 +236,7 @@ export function createLayoutEngine() {
     return rawClass.trim().split(/\s+/).filter(Boolean).slice(0, 2);
   };
 
-  const getSelectorPath = (el: Element | null | undefined): string => {
+  const getSelectorPath = (el: Element | null | undefined, shadowHops = 0): string => {
     if (!el) return 'unknown';
 
     const parts: string[] = [];
@@ -232,8 +258,14 @@ export function createLayoutEngine() {
         segment += classList.map((cls) => `.${escapeSelectorIdent(cls)}`).join('');
       }
 
-      if (current.parentElement && tag !== 'html' && tag !== 'body') {
-        const sameTagSiblings = Array.from(current.parentElement.children).filter(
+      const siblingContainer = current.parentNode as (ParentNode & Node) | null;
+      if (
+        siblingContainer &&
+        'children' in siblingContainer &&
+        tag !== 'html' &&
+        tag !== 'body'
+      ) {
+        const sameTagSiblings = Array.from(siblingContainer.children).filter(
           (child) => child.tagName === current?.tagName,
         );
         const hasDuplicateSiblingSegment =
@@ -259,7 +291,14 @@ export function createLayoutEngine() {
       steps++;
     }
 
-    return parts.join(' > ') || el.tagName.toLowerCase();
+    const localPath = parts.join(' > ') || el.tagName.toLowerCase();
+    const rootNode: Node | null = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+    const host = getShadowHost(rootNode);
+    if (host && shadowHops < 8) {
+      // `>>>` marks an open shadow-root boundary (resolved by the screenshot overlay helper).
+      return `${getSelectorPath(host, shadowHops + 1)} >>> ${localPath}`;
+    }
+    return localPath;
   };
 
   interface DebugSourceLike {
@@ -566,6 +605,18 @@ export function createLayoutEngine() {
 
       if (depth >= maxDepth) continue;
 
+      // Open shadow roots (closed roots report `shadowRoot === null` and stay opaque).
+      const shadow = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+      if (shadow && shadow.children) {
+        const shadowChildren = shadow.children;
+        for (let i = shadowChildren.length - 1; i >= 0; i--) {
+          const child = shadowChildren[i];
+          if (child) {
+            stack.push({ el: child, depth: depth + 1 });
+          }
+        }
+      }
+
       const children = el.children;
       for (let i = children.length - 1; i >= 0; i--) {
         const child = children[i];
@@ -786,14 +837,13 @@ export function createLayoutEngine() {
     const stackingChain: StackingContextInfo[] = [];
     const chainElements: Element[] = [];
     let fixedCaptor: { info: StackingContextInfo; element: Element } | null = null;
-    let cursor: Element | null = el.parentElement;
+    let cursor: Element | null = getComposedParent(el);
 
     while (cursor && cursor !== document.documentElement) {
       const ancStyle = scanCtx.getStyle(cursor);
       if (ancStyle) {
-        const ancParentStyle = cursor.parentElement
-          ? scanCtx.getStyle(cursor.parentElement)
-          : null;
+        const cursorParent = getComposedParent(cursor);
+        const ancParentStyle = cursorParent ? scanCtx.getStyle(cursorParent) : null;
         const trigger = getStackingContextReason(cursor, ancStyle, ancParentStyle);
         if (trigger) {
           const isExemptRootIsolation =
@@ -819,11 +869,12 @@ export function createLayoutEngine() {
           }
         }
       }
-      cursor = cursor.parentElement;
+      cursor = getComposedParent(cursor);
     }
 
     const trappedBy = stackingChain[0] ?? null;
     const trappedByElement = chainElements[0] ?? null;
+    const outerContextElement = chainElements[1] ?? null;
 
     if (!trappedBy) {
       return {
@@ -860,11 +911,97 @@ export function createLayoutEngine() {
       },
       trappedByElement,
       fixedCaptor,
+      outerContextElement,
     };
   };
 
   const diagnoseStackingContext = (el: Element): StackingDiagnosis =>
     diagnoseStackingContextDetailed(el).diagnosis;
+
+  const rectsOverlap = (a: DOMRect | null, b: DOMRect | null): boolean => {
+    // Unknown geometry is treated as overlapping (conservative: keep the finding).
+    if (!a || !b) return true;
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  };
+
+  /**
+   * Looks for a visible element that participates in the same stacking context as `trapEl`
+   * (the context enclosing the trap), paints ABOVE `trapEl` (higher effective z-index, or equal
+   * z-index later in tree order), and overlaps `targetEl`. Such an element covers `targetEl` no
+   * matter how large `targetEl`'s own z-index is, which is the user-visible symptom of a trap.
+   * Returns the competitor, `null` if none exists, or `'unknown'` when the search budget ran out.
+   */
+  const findStackingCompetitor = (
+    targetEl: Element,
+    trapEl: Element,
+    outerEl: Element | null,
+    ctx: ScanContext,
+  ): Element | null | 'unknown' => {
+    const trapStyle = ctx.getStyle(trapEl);
+    const trapZ = trapStyle
+      ? (parseNumericZIndex(readStyleProperty(trapStyle, 'z-index')) ?? 0)
+      : 0;
+    const targetRect = ctx.getRect(targetEl);
+    const searchRoot = outerEl ?? document.documentElement;
+    if (!searchRoot) return 'unknown';
+
+    const pushChildren = (stack: Element[], el: Element) => {
+      const shadow = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+      const lists = shadow && shadow.children ? [el.children, shadow.children] : [el.children];
+      for (const list of lists) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          const child = list[i];
+          if (child) stack.push(child);
+        }
+      }
+    };
+
+    const trapAncestors = new Set<Element>();
+    for (let a = getComposedParent(trapEl); a; a = getComposedParent(a)) {
+      trapAncestors.add(a);
+      if (a === searchRoot) break;
+    }
+
+    const stack: Element[] = [];
+    pushChildren(stack, searchRoot);
+    let visited = 0;
+
+    while (stack.length > 0) {
+      const cand = stack.pop();
+      if (!cand) continue;
+      if (++visited > COMPETITOR_SEARCH_BUDGET) return 'unknown';
+      if (cand === trapEl || isIgnoredElement(cand)) continue;
+
+      const style = ctx.getStyle(cand);
+      if (!style) continue;
+      const display = readStyleProperty(style, 'display');
+      if (display === 'none') continue;
+
+      const isAncestorOfTrap = trapAncestors.has(cand);
+      const candParent = getComposedParent(cand);
+      const candParentStyle = candParent ? ctx.getStyle(candParent) : null;
+      const trigger = getStackingContextReason(cand, style, candParentStyle);
+      const position = readStyleProperty(style, 'position');
+      const isPositioned = position !== '' && position !== 'static';
+
+      if (!isAncestorOfTrap && (trigger || isPositioned) && isVisibleElement(cand, style, ctx)) {
+        const candZ = parseNumericZIndex(readStyleProperty(style, 'z-index')) ?? 0;
+        const isLaterInTree =
+          typeof trapEl.compareDocumentPosition === 'function' &&
+          (trapEl.compareDocumentPosition(cand) & 4) !== 0;
+        const paintsAbove = candZ > trapZ || (candZ === trapZ && isLaterInTree);
+        if (paintsAbove && rectsOverlap(ctx.getRect(cand), targetRect)) {
+          return cand;
+        }
+      }
+
+      // Descendants of a non-ancestor stacking context are painted atomically with it.
+      if (trigger && !isAncestorOfTrap) continue;
+      pushChildren(stack, cand);
+    }
+
+    return null;
+  };
 
   const inspectStackingForElement = (
     el: Element,
@@ -879,7 +1016,8 @@ export function createLayoutEngine() {
     const isFixed = position === 'fixed';
     const zIndexRaw = readStyleProperty(style, 'z-index') || 'auto';
     const numericZIndex = parseNumericZIndex(zIndexRaw);
-    const parentStyle = el.parentElement ? ctx.getStyle(el.parentElement) : null;
+    const composedParent = getComposedParent(el);
+    const parentStyle = composedParent ? ctx.getStyle(composedParent) : null;
     const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
     const participatesInStacking =
       (position !== '' && position !== 'static') || FLEX_OR_GRID_DISPLAYS.has(parentDisplay);
@@ -890,7 +1028,7 @@ export function createLayoutEngine() {
     if (!isFixed && !meetsZThreshold) return null;
 
     const detailed = diagnoseStackingContextDetailed(el, ctx);
-    const { diagnosis, trappedByElement, fixedCaptor } = detailed;
+    const { diagnosis, trappedByElement, fixedCaptor, outerContextElement } = detailed;
 
     // Always report position: fixed captured by transform/filter/backdrop-filter/perspective/contain/will-change.
     if (isFixed && fixedCaptor) {
@@ -941,9 +1079,18 @@ export function createLayoutEngine() {
       trap.numericZIndex === null || trap.numericZIndex < numericZIndex;
     if (!isUnexpectedTrap) return null;
 
+    // Only a trap that actually loses to overlapping content outside its context is a visible bug.
+    const competitor = trappedByElement
+      ? findStackingCompetitor(el, trappedByElement, outerContextElement ?? null, ctx)
+      : 'unknown';
+    const isLatent = competitor === null;
+    const competitorSelector =
+      competitor && competitor !== 'unknown' ? ctx.getSelector(competitor) : undefined;
+
     const issue: StackingIssue = {
       type: 'stacking',
-      severity: 'medium',
+      severity: isLatent ? 'low' : 'medium',
+      ...(competitorSelector ? { competitorSelector } : {}),
       selector: diagnosis.elementSelector,
       zIndex: numericZIndex,
       trappedBySelector: trap.selector,
@@ -954,7 +1101,11 @@ export function createLayoutEngine() {
       stackingChain: diagnosis.stackingChain,
       ...(diagnosis.reactSource ? { reactSource: diagnosis.reactSource } : {}),
       ...(trap.reactSource ? { trappedByReactSource: trap.reactSource } : {}),
-      message: diagnosis.rootCause,
+      message: isLatent
+        ? `${diagnosis.rootCause} (Latent: no overlapping element outside ${trap.selector} currently paints above it.)`
+        : competitorSelector
+          ? `${diagnosis.rootCause} It is painted beneath ${competitorSelector}.`
+          : diagnosis.rootCause,
       suggestedFix: diagnosis.suggestedFix,
     };
     if (includeRefs) {
@@ -1022,7 +1173,7 @@ export function createLayoutEngine() {
     }
 
     // 2. Ancestor overflow check (Note: `overflow: clip` does NOT break sticky!)
-    let ancestor: Element | null = el.parentElement;
+    let ancestor: Element | null = getComposedParent(el);
     while (ancestor && ancestor !== document.documentElement) {
       const ancStyle = ctx.getStyle(ancestor);
       if (ancStyle) {
@@ -1115,11 +1266,11 @@ export function createLayoutEngine() {
           break;
         }
       }
-      ancestor = ancestor.parentElement;
+      ancestor = getComposedParent(ancestor);
     }
 
     // 3. Axis-aware no-scroll-room check inside direct parent container
-    const parent = el.parentElement;
+    const parent = getComposedParent(el);
     if (parent && parent !== document.documentElement && parent !== document.body) {
       const stickyRect = ctx.getRect(el);
       const parentRect = ctx.getRect(parent);
@@ -1186,7 +1337,7 @@ export function createLayoutEngine() {
     tolerance: number,
     ctx: ScanContext,
   ): boolean => {
-    let ancestor: Element | null = el.parentElement;
+    let ancestor: Element | null = getComposedParent(el);
 
     while (ancestor) {
       const style = ctx.getStyle(ancestor);
@@ -1212,7 +1363,7 @@ export function createLayoutEngine() {
           }
         }
       }
-      ancestor = ancestor.parentElement;
+      ancestor = getComposedParent(ancestor);
     }
 
     return false;
@@ -1250,13 +1401,13 @@ export function createLayoutEngine() {
     const overflowPx = Math.round(Math.max(rightOverflow, leftOverflow));
 
     // Deduplicate ancestor/descendant spam when an already-flagged ancestor accounts for the overflow.
-    let anc: Element | null = el.parentElement;
+    let anc: Element | null = getComposedParent(el);
     while (anc && anc !== document.documentElement && anc !== document.body) {
       const ancOverflow = flaggedOverflows.get(anc);
       if (ancOverflow !== undefined && overflowPx <= ancOverflow + tolerance) {
         return null;
       }
-      anc = anc.parentElement;
+      anc = getComposedParent(anc);
     }
 
     flaggedOverflows.set(el, overflowPx);
@@ -1419,7 +1570,7 @@ export function createLayoutEngine() {
     const root = options.root ?? document;
     const overflowTolerance = options.overflowTolerance ?? 1;
     const minZIndexThreshold = options.minZIndexThreshold ?? 50;
-    const maxDepth = options.maxDepth ?? 50;
+    const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
 
     const viewportWidth =
       document.documentElement?.clientWidth || window.innerWidth || 0;
@@ -1482,7 +1633,7 @@ export function createLayoutEngine() {
   const findOverflowElements = (
     root: Element | Document = document,
     tolerance = 1,
-    maxDepth = 50,
+    maxDepth = DEFAULT_MAX_DEPTH,
   ): OverflowIssue[] => {
     if (!isBrowser()) return [];
     const viewportWidth =
@@ -1514,7 +1665,7 @@ export function createLayoutEngine() {
 
   const findBrokenSticky = (
     root: Element | Document = document,
-    maxDepth = 50,
+    maxDepth = DEFAULT_MAX_DEPTH,
   ): StickyIssue[] => {
     if (!isBrowser()) return [];
 
@@ -1533,7 +1684,7 @@ export function createLayoutEngine() {
 
   const findTrappedZIndexElements = (
     root: Element | Document = document,
-    maxDepth = 50,
+    maxDepth = DEFAULT_MAX_DEPTH,
     minZIndexThreshold = 50,
   ): StackingIssue[] => {
     if (!isBrowser()) return [];

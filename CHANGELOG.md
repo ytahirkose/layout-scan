@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **CLI reports on stdout even when the audit fails**: `check --format sarif > results.sarif` / `--pr-comment > pr.md` previously produced empty files exactly when issues were found (the report went to stderr on exit code 1). Reports now always go to stdout; only usage/runtime errors go to stderr; exit code is still `1` on layout bugs. New `--output <file>` flag. `CliResult` gained optional `stream` / `diagnostics` fields and `writeCliResult()` is exported.
+- **PR comment screenshot**: the CLI no longer embeds the local `--screenshot` path as a (broken) image. Pass `--screenshot-url <url>` to embed; otherwise the file name is mentioned as an artifact (`GitHubPrCommentOptions.screenshotArtifactName`).
+- **PR comment counts**: the summary and `<details>` header count only blocking findings; sub-threshold CLS entries and latent stacking traps are shown as `+N informational` instead of contradicting a "Passed" header.
+- **Playwright errors are surfaced**: `check` only falls back to the Chrome/Edge CDP path when Playwright cannot launch; navigation, timeout, and evaluation errors are reported instead of silently re-running the audit.
+- **CDP navigation failures** (e.g. `net::ERR_CONNECTION_REFUSED`) now fail the run instead of auditing Chrome's error page.
+- **Clear Node < 22 error** for the CDP fallback (missing built-in `WebSocket`), checked before launching a browser.
+- **MCP**: `initialize` answers the latest supported protocol version (not the oldest) when the client's version is unknown; non-object JSON-RPC lines return `-32600` and no longer stall all later requests; handler exceptions return `-32603`.
+- **SARIF**: React source paths (absolute, `webpack://`, `webpack-internal:///`, Vite dev-server URLs incl. `/@fs/`, Turbopack `[project]/`, `file://`) are normalized to repo-relative URIs with `uriBaseId: "%SRCROOT%"` (`originalUriBaseIds` emitted); every result has `partialFingerprints`; identical findings across viewports are merged (`properties.viewports`, worst level kept). New `FormatSarifOptions`: `srcRoot`, `fallbackArtifactUri`, `dedupeAcrossViewports`. The CLI passes `srcRoot: process.cwd()`.
+- **Diff stability**: `diffLayoutReports` matches exact fingerprints first, then `:nth-of-type`/`:nth-child`-insensitive ones, so sibling renumbering is no longer reported as new + resolved. New `viewportMismatch` flag (with a warning in `formatDiffForAgent`) and `diffLayoutReportsByViewport(baselines, currents)`.
+- **Screenshot overlay** boxes are positioned relative to the overlay's measured origin, fixing offsets when `<body>`/`<html>` is positioned, has margins, or is transformed; `host >>> inner` shadow selectors are resolved.
+- **Browser evaluator robustness**: the in-page audit code is now a build-time IIFE bundle of the engine instead of `createLayoutEngine.toString()` at runtime, so it is unaffected by consumer minifiers/coverage instrumentation; a broken bundle throws a clear error (the previous fallback produced a non-serializable closure).
+- **`package.json` exports**: `require` conditions now resolve `.d.cts` typings for every subpath.
+- **Docs**: version references updated to 1.2.0; README Quick Start no longer passes `maxCls` to `auditPageLayout` (which ignores it); GUIDE CI example works under `bash -e` (`|| STATUS=$?`, `trap` to stop the server) and uses Node 22.
+
+### Changed
+- **Shadow DOM**: open shadow roots are now traversed by all detectors (selectors use `host >>> inner`). Same-origin iframes and closed shadow roots are still not scanned (documented).
+- **Default `maxDepth` raised from 50 to 200** (scanLayout, detectors, Playwright, CLI) so deep React trees are not silently truncated.
+- **Stacking false positives**: a trapped `z-index` is `severity: 'medium'` (with `competitorSelector`) only when an overlapping element in the enclosing stacking context paints above the trap; otherwise it is reported as `severity: 'low'` (latent, SARIF level `note`, `[LATENT]` in agent output). Latent traps no longer fail `expectNoLayoutBugs`, `layout-scan check`, or PR comments unless `failOn.latentStacking: true`. Captured `position: fixed` stays `high`.
+- **MCP `audit_url`** accepts only http/https by default. Opt in to `file://` with `layout-scan mcp --allow-file-urls` (or `LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1`); restrict hosts with `--allowed-hosts a,b` (or `LAYOUT_SCAN_MCP_ALLOWED_HOSTS`).
+
+### Added
+- `isLayoutReportFailing(report, options)` and `countBlockingIssues(report, options)` (exported from `layout-scan` and `layout-scan/playwright`), `LayoutVerdictOptions`, `diffLayoutReportsByViewport`, `LayoutReportSetDiff`.
+
+### Removed
+- Unused devDependencies `react`, `react-dom`, `@types/react`, `@types/react-dom`, `@testing-library/react`.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

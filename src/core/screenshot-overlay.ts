@@ -107,31 +107,46 @@ export function injectAnnotationOverlayInBrowser(
     overlay.style.inset = '0';
   }
 
-  const offsetX = input.fullPage ? window.scrollX || 0 : 0;
-  const offsetY = input.fullPage ? window.scrollY || 0 : 0;
+  // Resolves plain selectors and `host >>> inner` open-shadow-root selectors emitted by the engine.
+  const resolveSelector = (selector: string): Element | null => {
+    const segments = selector.split(/\s*>>>\s*/);
+    let scope: Document | ShadowRoot | null = document;
+    let found: Element | null = null;
+    for (let i = 0; i < segments.length; i++) {
+      if (!scope) return null;
+      try {
+        found = scope.querySelector(segments[i] as string);
+      } catch {
+        return null;
+      }
+      if (!found) return null;
+      if (i < segments.length - 1) {
+        scope = (found as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot ?? null;
+      }
+    }
+    return found;
+  };
+
+  // Attach first and measure the overlay's own origin, so boxes line up even when <body>/<html>
+  // is positioned, has margins, or is transformed (which re-anchors fixed/absolute descendants).
+  root.appendChild(overlay);
+  const originRect = overlay.getBoundingClientRect();
+  const originX = Number.isFinite(originRect.left) ? originRect.left : 0;
+  const originY = Number.isFinite(originRect.top) ? originRect.top : 0;
   let rendered = 0;
 
   for (const item of input.items) {
-    let target: Element | null = null;
-    try {
-      target = document.querySelector(item.selector);
-    } catch {
-      target = null;
-    }
+    let target: Element | null = resolveSelector(item.selector);
     if (!target && item.fallbackSelector) {
-      try {
-        target = document.querySelector(item.fallbackSelector);
-      } catch {
-        target = null;
-      }
+      target = resolveSelector(item.fallbackSelector);
     }
     if (!target) {
       continue;
     }
 
     const rect = target.getBoundingClientRect();
-    const boxLeft = Math.round(rect.left + offsetX);
-    const boxTop = Math.round(rect.top + offsetY);
+    const boxLeft = Math.round(rect.left - originX);
+    const boxTop = Math.round(rect.top - originY);
     const boxWidth = Math.max(Math.round(rect.width), 16);
     const boxHeight = Math.max(Math.round(rect.height), 16);
 
@@ -174,10 +189,10 @@ export function injectAnnotationOverlayInBrowser(
   }
 
   if (rendered === 0) {
+    overlay.remove();
     return 0;
   }
 
-  root.appendChild(overlay);
   return rendered;
 }
 

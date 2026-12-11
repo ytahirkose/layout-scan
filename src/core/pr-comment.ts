@@ -1,4 +1,5 @@
 import { formatForAgent } from './agent-format';
+import { countBlockingIssues, isLayoutReportFailing } from './verdict';
 import type { LayoutReport } from '../types';
 
 /**
@@ -9,23 +10,26 @@ export interface GitHubPrCommentOptions {
   url?: string;
   /** Maximum allowed CLS session score before marking a viewport as failed. Defaults to `0.1`. */
   maxCls?: number;
-  /** Optional screenshot image URL or path embedded as `![Layout Scan](screenshotUrl)`. */
+  /**
+   * Optional screenshot image URL embedded as `![Layout Scan](screenshotUrl)`. Must be reachable
+   * from GitHub (e.g. an uploaded artifact/CDN URL); a local file path renders as a broken image.
+   */
   screenshotUrl?: string;
+  /**
+   * Optional screenshot artifact name mentioned as text (e.g. `layout-report.png`) when no
+   * `screenshotUrl` is available.
+   */
+  screenshotArtifactName?: string;
   /** Custom heading title prefix. Defaults to `'layout-scan'`. */
   title?: string;
 }
 
-function isClsFailed(clsTotal: number, maxCls: number): boolean {
-  return maxCls === 0 ? clsTotal > 0 : clsTotal > maxCls;
+function isReportFailed(report: LayoutReport, maxCls: number): boolean {
+  return isLayoutReportFailing(report, { maxCls });
 }
 
-function isReportFailed(report: LayoutReport, maxCls: number): boolean {
-  return (
-    report.overflow.length > 0 ||
-    report.sticky.length > 0 ||
-    report.stacking.length > 0 ||
-    isClsFailed(report.clsTotal, maxCls)
-  );
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 /**
@@ -47,7 +51,16 @@ export function formatGitHubPrComment(
 
   const targetUrl = options.url?.trim() || reportList[0]?.url || '';
   const anyFailed = reportList.some((report) => isReportFailed(report, maxCls));
-  const totalIssues = reportList.reduce((sum, report) => sum + report.totalIssues, 0);
+  // Count only findings that fail the gate; sub-threshold CLS shifts and latent stacking traps are
+  // reported separately as informational so the summary never contradicts the pass/fail header.
+  const totalIssues = reportList.reduce(
+    (sum, report) => sum + countBlockingIssues(report, { maxCls }),
+    0,
+  );
+  const informational = reportList.reduce(
+    (sum, report) => sum + Math.max(0, report.totalIssues - countBlockingIssues(report, { maxCls })),
+    0,
+  );
   const statusHeader = anyFailed ? `## ❌ ${title} Failed` : `## ✅ ${title} Passed`;
 
   const lines: string[] = [statusHeader];
@@ -58,7 +71,7 @@ export function formatGitHubPrComment(
   }
   metaParts.push(`**Max CLS:** \`${maxCls}\``);
   metaParts.push(
-    `**Summary:** ${totalIssues} issue${totalIssues === 1 ? '' : 's'} across ${reportList.length} viewport${reportList.length === 1 ? '' : 's'}`,
+    `**Summary:** ${plural(totalIssues, 'issue')} across ${plural(reportList.length, 'viewport')}${informational > 0 ? ` (+${informational} informational)` : ''}`,
   );
   lines.push('', metaParts.join(' · '));
 
@@ -78,14 +91,18 @@ export function formatGitHubPrComment(
   }
 
   const screenshotUrl = options.screenshotUrl?.trim();
+  const screenshotArtifactName = options.screenshotArtifactName?.trim();
   if (screenshotUrl) {
     lines.push('', `![Layout Scan](${screenshotUrl})`);
+  } else if (screenshotArtifactName) {
+    lines.push('', `📎 Annotated screenshot saved as build artifact \`${screenshotArtifactName}\`.`);
   }
 
   const agentDiagnostics = reportList.map((report) => formatForAgent(report)).join('\n\n');
+  const informationalSuffix = informational > 0 ? `, ${informational} informational` : '';
   const detailsSummary = anyFailed
-    ? `Agent CSS Fixes & Diagnostics (${totalIssues} issue${totalIssues === 1 ? '' : 's'})`
-    : 'Layout Scan Diagnostics (0 issues)';
+    ? `Agent CSS Fixes & Diagnostics (${plural(totalIssues, 'issue')}${informationalSuffix})`
+    : `Layout Scan Diagnostics (${plural(totalIssues, 'issue')}${informationalSuffix})`;
 
   lines.push(
     '',

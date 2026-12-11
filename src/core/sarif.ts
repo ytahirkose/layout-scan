@@ -35,6 +35,8 @@ export interface SarifLocation {
   physicalLocation: {
     artifactLocation: {
       uri: string;
+      /** `%SRCROOT%` when `uri` is a repository-relative source path. */
+      uriBaseId?: string;
     };
     region?: {
       startLine: number;
@@ -44,6 +46,7 @@ export interface SarifLocation {
   logicalLocations?: Array<{
     name: string;
     kind: string;
+    fullyQualifiedName?: string;
   }>;
 }
 
@@ -52,6 +55,8 @@ export interface SarifResult {
   level: SarifLevel;
   message: SarifMessage;
   locations: SarifLocation[];
+  /** Stable per-issue fingerprint so GitHub Code Scanning tracks alerts across runs. */
+  partialFingerprints?: Record<string, string>;
   properties: Record<string, unknown>;
 }
 
@@ -64,6 +69,8 @@ export interface SarifRun {
       rules: SarifRule[];
     };
   };
+  /** Present when results use `uriBaseId: '%SRCROOT%'`. */
+  originalUriBaseIds?: Record<string, { uri?: string; description?: SarifMessage }>;
   results: SarifResult[];
 }
 
@@ -78,6 +85,21 @@ export interface SarifLog {
 
 export interface FormatSarifOptions {
   toolVersion?: string;
+  /**
+   * Absolute repository root (e.g. `process.cwd()`). Absolute React source paths under this
+   * directory are emitted as repo-relative URIs with `uriBaseId: '%SRCROOT%'`.
+   */
+  srcRoot?: string;
+  /**
+   * Repository-relative file used as the location for findings without React source info
+   * (e.g. `'src/app/page.tsx'`). Defaults to the audited page URL.
+   */
+  fallbackArtifactUri?: string;
+  /**
+   * Merge identical findings reported at several viewports into one result
+   * (`properties.viewports` lists all of them). Defaults to `true`.
+   */
+  dedupeAcrossViewports?: boolean;
 }
 
 const SARIF_SCHEMA_URL =
@@ -135,17 +157,138 @@ const SARIF_RULES: SarifRule[] = [
   },
 ];
 
-function normalizeArtifactUri(raw: string): string {
-  return raw.replace(/\\/g, '/');
+const SRCROOT = '%SRCROOT%';
+const FINGERPRINT_KEY = 'layoutScanIssue/v1';
+
+interface NormalizedArtifact {
+  uri: string;
+  uriBaseId?: string;
+}
+
+function stripLeadingDotSlash(value: string): string {
+  let out = value;
+  while (out.startsWith('./')) out = out.slice(2);
+  return out.replace(/^\/+/, '');
+}
+
+function isAbsoluteFsPath(value: string): boolean {
+  return value.startsWith('/') || /^[a-zA-Z]:\//.test(value);
+}
+
+function encodeUriPath(value: string): string {
+  return value
+    .split('/')
+    .map((segment) => (/^[a-zA-Z]:$/.test(segment) ? segment : encodeURIComponent(segment)))
+    .join('/');
+}
+
+function normalizeRoot(srcRoot: string | undefined): string | undefined {
+  if (!srcRoot) return undefined;
+  const root = srcRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+  return root || undefined;
+}
+
+/**
+ * Normalizes React debug file names (absolute paths, `webpack://`, `webpack-internal:///`,
+ * Vite dev-server URLs incl. `/@fs/`, Turbopack `[project]/`, `file://`) into a repository-relative
+ * URI with `uriBaseId: '%SRCROOT%'` whenever possible.
+ */
+export function normalizeSourceArtifact(rawFileName: string, srcRoot?: string): NormalizedArtifact {
+  let value = rawFileName.trim().replace(/\\/g, '/');
+  value = value.replace(/[?#].*$/, '');
+
+  if (/^webpack-internal:\/\/\//.test(value)) {
+    value = value.replace(/^webpack-internal:\/\/\//, '');
+    value = value.replace(/^\([^)]*\)\//, '');
+  } else if (/^webpack:\/\//.test(value)) {
+    // webpack://<namespace>/./src/App.tsx
+    value = value.replace(/^webpack:\/\/[^/]*\//, '');
+  } else if (/^file:\/\//i.test(value)) {
+    try {
+      value = decodeURIComponent(new URL(value).pathname);
+      if (/^\/[a-zA-Z]:\//.test(value)) value = value.slice(1);
+    } catch {
+      value = value.replace(/^file:\/\//i, '');
+    }
+  } else if (/^https?:\/\//i.test(value)) {
+    // Dev-server URL (Vite / Next / CRA): the pathname mirrors the project root.
+    try {
+      value = decodeURIComponent(new URL(value).pathname);
+    } catch {
+      value = value.replace(/^https?:\/\/[^/]*/i, '');
+    }
+    if (value.startsWith('/@fs/')) {
+      value = value.slice('/@fs'.length);
+      if (/^\/[a-zA-Z]:\//.test(value)) value = value.slice(1);
+    } else {
+      value = stripLeadingDotSlash(value);
+    }
+  }
+
+  value = value.replace(/^\[project\]\//, '');
+
+  const root = normalizeRoot(srcRoot);
+  if (isAbsoluteFsPath(value)) {
+    if (root) {
+      const lowerValue = /^[a-zA-Z]:\//.test(value) ? value.toLowerCase() : value;
+      const lowerRoot = /^[a-zA-Z]:\//.test(root) ? root.toLowerCase() : root;
+      if (lowerValue.startsWith(`${lowerRoot}/`)) {
+        return { uri: encodeUriPath(value.slice(root.length + 1)), uriBaseId: SRCROOT };
+      }
+    }
+    const absolute = value.startsWith('/') ? value : `/${value}`;
+    return { uri: `file://${encodeUriPath(absolute)}` };
+  }
+
+  const relative = stripLeadingDotSlash(value);
+  if (!relative) {
+    return { uri: rawFileName };
+  }
+  return { uri: encodeUriPath(relative), uriBaseId: SRCROOT };
+}
+
+/**
+ * Removes positional `:nth-of-type(N)` / `:nth-child(N)` segments so fingerprints survive
+ * unrelated sibling insertions.
+ */
+export function normalizeSelectorForFingerprint(selector: string | undefined): string {
+  if (!selector) return '';
+  return selector.replace(/:nth-(?:of-type|child)\(\d+\)/g, '').trim();
+}
+
+/** Small dependency-free 64-bit (2x FNV-1a 32) hex hash, safe in browsers and Node. */
+export function hashFingerprint(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + i;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+interface LocationContext {
+  reportUrl: string;
+  selector: string;
+  srcRoot?: string;
+  fallbackArtifactUri?: string;
 }
 
 function buildLocation(
-  reportUrl: string,
+  context: LocationContext,
   reactSource?: ReactSourceInfo,
 ): SarifLocation {
-  const uri = reactSource?.fileName
-    ? normalizeArtifactUri(reactSource.fileName)
-    : reportUrl || 'about:blank';
+  let artifact: NormalizedArtifact;
+  if (reactSource?.fileName) {
+    artifact = normalizeSourceArtifact(reactSource.fileName, context.srcRoot);
+  } else if (context.fallbackArtifactUri) {
+    artifact = normalizeSourceArtifact(context.fallbackArtifactUri, context.srcRoot);
+  } else {
+    artifact = { uri: context.reportUrl || 'about:blank' };
+  }
 
   const hasValidLine =
     typeof reactSource?.fileName === 'string' &&
@@ -161,7 +304,10 @@ function buildLocation(
 
   const location: SarifLocation = {
     physicalLocation: {
-      artifactLocation: { uri },
+      artifactLocation: {
+        uri: artifact.uri,
+        ...(artifact.uriBaseId ? { uriBaseId: artifact.uriBaseId } : {}),
+      },
       ...(hasValidLine
         ? {
             region: {
@@ -175,13 +321,19 @@ function buildLocation(
     },
   };
 
+  const logical: NonNullable<SarifLocation['logicalLocations']> = [];
   if (reactSource?.componentName) {
-    location.logicalLocations = [
-      {
-        name: reactSource.componentName,
-        kind: 'component',
-      },
-    ];
+    logical.push({ name: reactSource.componentName, kind: 'component' });
+  }
+  if (context.selector) {
+    logical.push({
+      name: context.selector,
+      kind: 'element',
+      ...(context.reportUrl ? { fullyQualifiedName: `${context.reportUrl} ${context.selector}` } : {}),
+    });
+  }
+  if (logical.length > 0) {
+    location.logicalLocations = logical;
   }
 
   return location;
@@ -204,14 +356,49 @@ function baseProperties(
   };
 }
 
-function mapOverflowResult(report: LayoutReport, issue: OverflowIssue): SarifResult {
+function pagePath(url: string): string {
+  try {
+    return new URL(url).pathname || '/';
+  } catch {
+    return url;
+  }
+}
+
+function fingerprintFor(report: LayoutReport, parts: Array<string | undefined>): Record<string, string> {
+  const material = [pagePath(report.url), ...parts.map((p) => p ?? '')].join('|');
+  return { [FINGERPRINT_KEY]: hashFingerprint(material) };
+}
+
+function locationContext(
+  report: LayoutReport,
+  selector: string,
+  options: FormatSarifOptions,
+): LocationContext {
+  return {
+    reportUrl: report.url,
+    selector,
+    srcRoot: options.srcRoot,
+    fallbackArtifactUri: options.fallbackArtifactUri,
+  };
+}
+
+function mapOverflowResult(
+  report: LayoutReport,
+  issue: OverflowIssue,
+  options: FormatSarifOptions = {},
+): SarifResult {
   return {
     ruleId: 'layout-scan/overflow',
     level: 'error',
     message: {
       text: `${issue.message} Suggested fix: ${issue.suggestedFix}`,
     },
-    locations: [buildLocation(report.url, issue.reactSource)],
+    locations: [buildLocation(locationContext(report, issue.selector, options), issue.reactSource)],
+    partialFingerprints: fingerprintFor(report, [
+      'overflow',
+      normalizeSelectorForFingerprint(issue.selector),
+      issue.direction,
+    ]),
     properties: {
       ...baseProperties(
         report,
@@ -227,14 +414,24 @@ function mapOverflowResult(report: LayoutReport, issue: OverflowIssue): SarifRes
   };
 }
 
-function mapStickyResult(report: LayoutReport, issue: StickyIssue): SarifResult {
+function mapStickyResult(
+  report: LayoutReport,
+  issue: StickyIssue,
+  options: FormatSarifOptions = {},
+): SarifResult {
   return {
     ruleId: 'layout-scan/broken-sticky',
     level: 'warning',
     message: {
       text: `${issue.message} Suggested fix: ${issue.suggestedFix}`,
     },
-    locations: [buildLocation(report.url, issue.reactSource)],
+    locations: [buildLocation(locationContext(report, issue.selector, options), issue.reactSource)],
+    partialFingerprints: fingerprintFor(report, [
+      'sticky',
+      normalizeSelectorForFingerprint(issue.selector),
+      issue.reason,
+      normalizeSelectorForFingerprint(issue.blockingSelector),
+    ]),
     properties: {
       ...baseProperties(
         report,
@@ -251,14 +448,24 @@ function mapStickyResult(report: LayoutReport, issue: StickyIssue): SarifResult 
   };
 }
 
-function mapStackingResult(report: LayoutReport, issue: StackingIssue): SarifResult {
+function mapStackingResult(
+  report: LayoutReport,
+  issue: StackingIssue,
+  options: FormatSarifOptions = {},
+): SarifResult {
   return {
     ruleId: 'layout-scan/trapped-z-index',
-    level: issue.severity === 'high' ? 'error' : 'warning',
+    level: issue.severity === 'high' ? 'error' : issue.severity === 'low' ? 'note' : 'warning',
     message: {
       text: `${issue.message} Suggested fix: ${issue.suggestedFix}`,
     },
-    locations: [buildLocation(report.url, issue.reactSource)],
+    locations: [buildLocation(locationContext(report, issue.selector, options), issue.reactSource)],
+    partialFingerprints: fingerprintFor(report, [
+      'stacking',
+      normalizeSelectorForFingerprint(issue.selector),
+      normalizeSelectorForFingerprint(issue.trappedBySelector),
+      issue.trappedByProperty,
+    ]),
     properties: {
       ...baseProperties(
         report,
@@ -272,11 +479,16 @@ function mapStackingResult(report: LayoutReport, issue: StackingIssue): SarifRes
       trappedBySelector: issue.trappedBySelector,
       trappedByProperty: issue.trappedByProperty,
       trappedByValue: issue.trappedByValue,
+      ...(issue.competitorSelector ? { competitorSelector: issue.competitorSelector } : {}),
     },
   };
 }
 
-function mapClsResult(report: LayoutReport, issue: ClsIssue): SarifResult {
+function mapClsResult(
+  report: LayoutReport,
+  issue: ClsIssue,
+  options: FormatSarifOptions = {},
+): SarifResult {
   const primarySource = issue.sources[0];
   const selector = primarySource?.selector ?? 'document';
   const reactSource = primarySource?.reactSource;
@@ -286,7 +498,11 @@ function mapClsResult(report: LayoutReport, issue: ClsIssue): SarifResult {
     message: {
       text: `${issue.message} Suggested fix: ${issue.suggestedFix}`,
     },
-    locations: [buildLocation(report.url, reactSource)],
+    locations: [buildLocation(locationContext(report, selector, options), reactSource)],
+    partialFingerprints: fingerprintFor(report, [
+      'cls',
+      normalizeSelectorForFingerprint(selector),
+    ]),
     properties: {
       ...baseProperties(report, 'cls', selector, issue.suggestedFix, reactSource),
       clsValue: issue.value,
@@ -298,31 +514,94 @@ function mapClsResult(report: LayoutReport, issue: ClsIssue): SarifResult {
   };
 }
 
+const LEVEL_RANK: Record<SarifLevel, number> = { note: 0, warning: 1, error: 2 };
+
+function dedupeKey(result: SarifResult): string {
+  const loc = result.locations[0]?.physicalLocation;
+  const region = loc?.region ? `${loc.region.startLine}:${loc.region.startColumn ?? ''}` : '';
+  return [
+    result.ruleId,
+    result.partialFingerprints?.[FINGERPRINT_KEY] ?? result.message.text,
+    loc?.artifactLocation.uri ?? '',
+    region,
+  ].join('|');
+}
+
+/**
+ * Merges results that describe the same finding at different viewports into one result,
+ * listing every viewport in `properties.viewports` and keeping the most severe level.
+ */
+function dedupeResults(results: SarifResult[]): SarifResult[] {
+  const byKey = new Map<string, SarifResult>();
+  const ordered: SarifResult[] = [];
+  for (const result of results) {
+    const key = dedupeKey(result);
+    const viewport = String(result.properties.viewport ?? '');
+    const existing = byKey.get(key);
+    if (!existing) {
+      const copy: SarifResult = {
+        ...result,
+        properties: { ...result.properties, viewports: viewport ? [viewport] : [] },
+      };
+      byKey.set(key, copy);
+      ordered.push(copy);
+      continue;
+    }
+    const viewports = existing.properties.viewports as string[];
+    if (viewport && !viewports.includes(viewport)) viewports.push(viewport);
+    if (LEVEL_RANK[result.level] > LEVEL_RANK[existing.level]) existing.level = result.level;
+    if (
+      typeof result.properties.clsValue === 'number' &&
+      typeof existing.properties.clsValue === 'number' &&
+      result.properties.clsValue > existing.properties.clsValue
+    ) {
+      existing.properties.clsValue = result.properties.clsValue;
+    }
+    if (
+      typeof result.properties.overflowPx === 'number' &&
+      typeof existing.properties.overflowPx === 'number' &&
+      result.properties.overflowPx > existing.properties.overflowPx
+    ) {
+      existing.properties.overflowPx = result.properties.overflowPx;
+    }
+  }
+  return ordered;
+}
+
 /**
  * Exports one or more `LayoutReport` instances as a SARIF 2.1.0 log suitable for
- * GitHub Code Scanning (`upload-sarif`).
+ * GitHub Code Scanning (`upload-sarif`). React source paths are normalized to repo-relative
+ * URIs (`uriBaseId: '%SRCROOT%'`) when possible, every result carries `partialFingerprints`,
+ * and identical findings across viewports are merged (`properties.viewports`).
  */
 export function formatSarif(
   reports: LayoutReport | LayoutReport[],
   options: FormatSarifOptions = {},
 ): SarifLog {
   const reportList = Array.isArray(reports) ? reports : [reports];
-  const results: SarifResult[] = [];
+  const rawResults: SarifResult[] = [];
 
   for (const report of reportList) {
     for (const issue of report.overflow) {
-      results.push(mapOverflowResult(report, issue));
+      rawResults.push(mapOverflowResult(report, issue, options));
     }
     for (const issue of report.sticky) {
-      results.push(mapStickyResult(report, issue));
+      rawResults.push(mapStickyResult(report, issue, options));
     }
     for (const issue of report.stacking) {
-      results.push(mapStackingResult(report, issue));
+      rawResults.push(mapStackingResult(report, issue, options));
     }
     for (const issue of report.cls) {
-      results.push(mapClsResult(report, issue));
+      rawResults.push(mapClsResult(report, issue, options));
     }
   }
+
+  const results =
+    options.dedupeAcrossViewports === false ? rawResults : dedupeResults(rawResults);
+  const usesSrcRoot = results.some((r) =>
+    r.locations.some((l) => l.physicalLocation.artifactLocation.uriBaseId === SRCROOT),
+  );
+  const root = normalizeRoot(options.srcRoot);
 
   return {
     $schema: SARIF_SCHEMA_URL,
@@ -337,6 +616,17 @@ export function formatSarif(
             rules: SARIF_RULES,
           },
         },
+        ...(usesSrcRoot
+          ? {
+              originalUriBaseIds: {
+                [SRCROOT]: root
+                  ? {
+                      uri: `file://${encodeUriPath(root.startsWith('/') ? root : `/${root}`)}/`,
+                    }
+                  : { description: { text: 'Repository root directory.' } },
+              },
+            }
+          : {}),
         results,
       },
     ],

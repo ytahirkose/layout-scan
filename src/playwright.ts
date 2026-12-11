@@ -2,6 +2,11 @@ import { formatForAgent } from './core/agent-format';
 import { evaluatePageWithPageLike } from './core/page-audit';
 import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
 import {
+  countBlockingIssues,
+  isLayoutReportFailing,
+  type LayoutVerdictOptions,
+} from './core/verdict';
+import {
   buildAnnotationOverlayInput,
   injectAnnotationOverlayInBrowser,
   removeAnnotationOverlayInBrowser,
@@ -27,6 +32,9 @@ export interface CaptureAnnotatedScreenshotOptions {
  * Evaluates layout geometry, stacking contexts, sticky blockers, horizontal overflow,
  * and real Chromium `PerformanceObserver('layout-shift')` CLS directly inside a Playwright
  * or Puppeteer `Page` without requiring `layout-scan` to be bundled inside the target app.
+ *
+ * Never throws on layout bugs (`maxCls` / `failOn` are ignored here): pass the report to
+ * `isLayoutReportFailing(report, { maxCls })` for a verdict, or use `expectNoLayoutBugs`.
  */
 export async function auditPageLayout(
   page: PageLike,
@@ -44,22 +52,12 @@ export async function expectNoLayoutBugs(
   options: PlaywrightAuditOptions = {},
 ): Promise<LayoutReport> {
   const report = await auditPageLayout(page, options);
-  const failOn = options.failOn ?? {};
-  const maxCls = options.maxCls ?? 0.1;
+  const verdictOptions: LayoutVerdictOptions = {
+    maxCls: options.maxCls ?? 0.1,
+    failOn: options.failOn ?? {},
+  };
 
-  const checkOverflow = failOn.overflow !== false;
-  const checkSticky = failOn.sticky !== false;
-  const checkStacking = failOn.stacking !== false;
-  const checkCls = failOn.cls !== false;
-
-  const hasOverflowFailure = checkOverflow && report.overflow.length > 0;
-  const hasStickyFailure = checkSticky && report.sticky.length > 0;
-  const hasStackingFailure = checkStacking && report.stacking.length > 0;
-  const hasClsFailure =
-    checkCls &&
-    (maxCls === 0 ? report.clsTotal > 0 : report.clsTotal > maxCls);
-
-  if (hasOverflowFailure || hasStickyFailure || hasStackingFailure || hasClsFailure) {
+  if (isLayoutReportFailing(report, verdictOptions)) {
     throw new Error(`Layout bugs detected:\n\n${formatForAgent(report)}`);
   }
 
@@ -108,8 +106,8 @@ export async function captureAnnotatedScreenshot(
   }
 }
 
-export { formatGitHubPrComment };
-export type { GitHubPrCommentOptions };
+export { countBlockingIssues, formatGitHubPrComment, isLayoutReportFailing };
+export type { GitHubPrCommentOptions, LayoutVerdictOptions };
 export type {
   LayoutReport,
   PageLike,

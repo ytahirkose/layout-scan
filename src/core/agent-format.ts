@@ -65,9 +65,13 @@ export function formatForAgent(report: LayoutReport): string {
   if (report.stacking.length > 0) {
     lines.push('', '## TRAPPED Z-INDEX');
     for (const item of report.stacking) {
-      const severityPrefix = item.severity === 'high' ? '[HIGH] ' : '';
+      const severityPrefix =
+        item.severity === 'high' ? '[HIGH] ' : item.severity === 'low' ? '[LATENT] ' : '';
+      const competitorInfo = item.competitorSelector
+        ? ` | covered by ${item.competitorSelector}`
+        : '';
       lines.push(
-        `- ${severityPrefix}${item.selector} (z-index: ${item.zIndex})${formatReactTag(item.reactSource)} | trapped by ${item.trappedBySelector} (${item.trappedByProperty}: ${item.trappedByValue}, z-index: ${item.trappedByZIndex})${formatReactTag(item.trappedByReactSource)}`,
+        `- ${severityPrefix}${item.selector} (z-index: ${item.zIndex})${formatReactTag(item.reactSource)} | trapped by ${item.trappedBySelector} (${item.trappedByProperty}: ${item.trappedByValue}, z-index: ${item.trappedByZIndex})${formatReactTag(item.trappedByReactSource)}${competitorInfo}`,
         `  fix: ${item.suggestedFix}`,
       );
     }

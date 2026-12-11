@@ -1924,7 +1924,10 @@ describe('layout-scan', () => {
     expect(prRes.exitCode).toBe(1);
     expect(prRes.output).toContain('## ❌ layout-scan Failed');
     expect(prRes.output).toContain('| 375x812 | 0.150 | 1 | 0 | 0 | ❌ Fail |');
-    expect(prRes.output).toContain('![Layout Scan](ci/layout-shot.png)');
+    // A local screenshot path would be a broken image on GitHub: it is mentioned as an artifact instead.
+    expect(prRes.output).not.toContain('![Layout Scan]');
+    expect(prRes.output).toContain('`layout-shot.png`');
+    expect(prRes.stream).toBe('stdout');
     expect(prRes.output).toContain('Add max-width: 100% on #wide-banner.');
 
     const missingPathRes = await runCliAsync([

@@ -9,7 +9,7 @@ import type { OverflowIssue } from '../types';
 export function findOverflowElements(
   root: Element | Document = document,
   tolerance = 1,
-  maxDepth = 50,
+  maxDepth = 200,
 ): OverflowIssue[] {
   return layoutEngine.findOverflowElements(root, tolerance, maxDepth);
 }

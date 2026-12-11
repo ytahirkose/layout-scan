@@ -1,10 +1,12 @@
 import { formatForAgent } from './core/agent-format';
 import {
   diffLayoutReports,
+  diffLayoutReportsByViewport,
   formatDiffForAgent,
   type DiffCategoryResult,
   type DiffLayoutReportsOptions,
   type LayoutReportDiff,
+  type LayoutReportSetDiff,
 } from './core/diff';
 import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
 import {
@@ -36,6 +38,11 @@ import {
 } from './detectors/stacking';
 import { findBrokenSticky } from './detectors/sticky';
 import { mountHud } from './overlay/hud';
+import {
+  countBlockingIssues,
+  isLayoutReportFailing,
+  type LayoutVerdictOptions,
+} from './core/verdict';
 import type { ClsIssue, LayoutReport, LayoutScanOptions } from './types';
 
 let activeCleanup: (() => void) | null = null;
@@ -175,9 +182,12 @@ export function stopLayoutScan(): void {
 }
 
 export {
+  countBlockingIssues,
+  isLayoutReportFailing,
   computeClsScore,
   diagnoseStackingContext,
   diffLayoutReports,
+  diffLayoutReportsByViewport,
   extractReactSource,
   findBrokenSticky,
   findOverflowElements,
@@ -200,6 +210,8 @@ export type {
   FormatSarifOptions,
   GitHubPrCommentOptions,
   LayoutReportDiff,
+  LayoutReportSetDiff,
+  LayoutVerdictOptions,
   SarifLevel,
   SarifLocation,
   SarifLog,

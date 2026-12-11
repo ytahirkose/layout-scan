@@ -34,11 +34,15 @@ import {
   captureAnnotatedScreenshot,
   expectNoLayoutBugs,
   formatGitHubPrComment,
+  isLayoutReportFailing,
 } from 'layout-scan/playwright';
 
-const report = await auditPageLayout(page, { maxCls: 0.1, waitForClsMs: 250 });
-await captureAnnotatedScreenshot(page, report, 'layout-report.png');
-const markdown = formatGitHubPrComment(report, { screenshotUrl: 'layout-report.png' });
+// auditPageLayout never throws; thresholds apply in isLayoutReportFailing / expectNoLayoutBugs.
+const report = await auditPageLayout(page, { waitForClsMs: 250 });
+if (isLayoutReportFailing(report, { maxCls: 0.1 })) {
+  await captureAnnotatedScreenshot(page, report, 'layout-report.png');
+}
+const markdown = formatGitHubPrComment(report, { maxCls: 0.1, screenshotArtifactName: 'layout-report.png' });
 await expectNoLayoutBugs(page, { maxCls: 0.1, waitForClsMs: 250 });
 ```
 

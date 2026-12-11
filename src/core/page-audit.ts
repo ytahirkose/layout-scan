@@ -1,16 +1,38 @@
-import { createLayoutEngine, type PageAuditInput } from './engine';
+import engineSource from 'virtual:layout-scan-engine-source';
+import type { PageAuditInput } from './engine';
 import type { LayoutReport, PageLike, PlaywrightAuditOptions } from '../types';
 
 export type { PageAuditInput };
+
+/** Global name assigned by the build-time IIFE bundle of `createLayoutEngine` (see scripts/engine-source.mjs). */
+const ENGINE_GLOBAL_NAME = '__layoutScanEngineModule';
+
+/** Default DOM traversal depth for page audits. */
+export const DEFAULT_PAGE_AUDIT_MAX_DEPTH = 200;
 
 let cachedBrowserEvaluator:
   | ((input: PageAuditInput) => Promise<LayoutReport>)
   | null = null;
 
+function buildEvaluatorBody(): string {
+  if (
+    typeof engineSource !== 'string' ||
+    !engineSource.includes(ENGINE_GLOBAL_NAME) ||
+    !engineSource.includes('auditPageInBrowser')
+  ) {
+    throw new Error(
+      '[layout-scan] The prebuilt browser audit engine is missing or corrupted. Reinstall `layout-scan` (and do not post-process its dist files).',
+    );
+  }
+  return `${engineSource}\nreturn ${ENGINE_GLOBAL_NAME}.createLayoutEngine().auditPageInBrowser(input);`;
+}
+
 /**
- * Returns a 100% self-contained browser evaluation function compiled from `createLayoutEngine`
- * so Playwright/Puppeteer `page.evaluate(fn, arg)` and CDP `Runtime.evaluate` share the exact
- * single-source detector engine with zero copy-paste drift.
+ * Returns a 100% self-contained browser evaluation function built from a build-time IIFE bundle
+ * of `createLayoutEngine`, so Playwright/Puppeteer `page.evaluate(fn, arg)` and CDP
+ * `Runtime.evaluate` share the exact single-source detector engine. Because the browser code is
+ * a prebuilt string, it is immune to consumer minification or coverage instrumentation of
+ * `layout-scan`'s own module code.
  */
 export function getBrowserPageEvaluator(): (
   input: PageAuditInput,
@@ -19,20 +41,19 @@ export function getBrowserPageEvaluator(): (
     return cachedBrowserEvaluator;
   }
 
+  let fn: (input: PageAuditInput) => Promise<LayoutReport>;
   try {
-    const engineSource = createLayoutEngine.toString();
-    const fn = new Function(
-      'input',
-      `const createLayoutEngine = ${engineSource}; return createLayoutEngine().auditPageInBrowser(input);`,
-    ) as (input: PageAuditInput) => Promise<LayoutReport>;
-    cachedBrowserEvaluator = fn;
-    return fn;
-  } catch {
-    const fallback = (input: PageAuditInput) =>
-      createLayoutEngine().auditPageInBrowser(input);
-    cachedBrowserEvaluator = fallback;
-    return fallback;
+    fn = new Function('input', buildEvaluatorBody()) as (
+      input: PageAuditInput,
+    ) => Promise<LayoutReport>;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `[layout-scan] Failed to compile the browser audit evaluator (${msg}). If your runtime forbids \`new Function\` (e.g. --disallow-code-generation-from-strings), use the CDP expression from getBrowserAuditExpression().`,
+    );
   }
+  cachedBrowserEvaluator = fn;
+  return fn;
 }
 
 /**
@@ -40,8 +61,19 @@ export function getBrowserPageEvaluator(): (
  * `Runtime.evaluate({ expression, awaitPromise: true, returnByValue: true })`.
  */
 export function getBrowserAuditExpression(input: PageAuditInput): string {
-  const evaluator = getBrowserPageEvaluator();
-  return `(${evaluator.toString()})(${JSON.stringify(input)})`;
+  return `(async function (input) {\n${buildEvaluatorBody()}\n})(${JSON.stringify(input)})`;
+}
+
+/**
+ * Normalizes `PlaywrightAuditOptions` into the serializable browser audit input.
+ */
+export function toPageAuditInput(options: PlaywrightAuditOptions = {}): PageAuditInput {
+  return {
+    overflowTolerance: options.overflowTolerance ?? 1,
+    minZIndexThreshold: options.minZIndexThreshold ?? 50,
+    maxDepth: options.maxDepth ?? DEFAULT_PAGE_AUDIT_MAX_DEPTH,
+    waitForClsMs: options.waitForClsMs ?? 0,
+  };
 }
 
 /**
@@ -52,15 +84,14 @@ export async function evaluatePageWithPageLike(
   page: PageLike,
   options: PlaywrightAuditOptions = {},
 ): Promise<LayoutReport> {
-  const input: PageAuditInput = {
-    overflowTolerance: options.overflowTolerance ?? 1,
-    minZIndexThreshold: options.minZIndexThreshold ?? 50,
-    maxDepth: options.maxDepth ?? 50,
-    waitForClsMs: options.waitForClsMs ?? 0,
-  };
+  const input = toPageAuditInput(options);
 
   const evaluator = getBrowserPageEvaluator();
   const report = await page.evaluate(evaluator, input);
+
+  if (!report || typeof report !== 'object' || !Array.isArray(report.overflow)) {
+    throw new Error('[layout-scan] Browser evaluation returned an invalid layout report.');
+  }
 
   if ((!report.url || report.url === 'about:blank') && typeof page.url === 'function') {
     const pageUrl = page.url();

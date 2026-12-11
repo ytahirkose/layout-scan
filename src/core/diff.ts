@@ -44,6 +44,42 @@ export interface LayoutReportDiff {
   resolvedCount: number;
   unchangedCount: number;
   hasRegressions: boolean;
+  /**
+   * `true` when baseline and current were captured at different viewport sizes. Geometry-based
+   * findings (overflow, sticky room) are not comparable across viewports, so treat the diff as
+   * unreliable; use `diffLayoutReportsByViewport` to pair reports per viewport.
+   */
+  viewportMismatch: boolean;
+}
+
+/**
+ * Per-viewport pairing produced by `diffLayoutReportsByViewport`.
+ */
+export interface LayoutReportSetDiff {
+  /** Diffs for every viewport present in both sets, keyed `WIDTHxHEIGHT`. */
+  diffs: Array<{ viewport: string; diff: LayoutReportDiff }>;
+  /** Current reports whose viewport has no baseline (cannot be diffed). */
+  unmatchedCurrent: LayoutReport[];
+  /** Baseline reports whose viewport is missing from the current run. */
+  unmatchedBaseline: LayoutReport[];
+  hasRegressions: boolean;
+}
+
+/** Removes positional `:nth-of-type(N)` / `:nth-child(N)` segments that shift when siblings change. */
+function stripPositional(selector: string | undefined): string {
+  return (selector ?? '').replace(/:nth-(?:of-type|child)\(\d+\)/g, '');
+}
+
+function looseOverflowFingerprint(issue: OverflowIssue): string {
+  return `overflow|${stripPositional(issue.selector)}|${issue.direction}`;
+}
+
+function looseStickyFingerprint(issue: StickyIssue): string {
+  return `sticky|${stripPositional(issue.selector)}|${issue.reason}|${stripPositional(issue.blockingSelector)}`;
+}
+
+function looseStackingFingerprint(issue: StackingIssue): string {
+  return `stacking|${stripPositional(issue.selector)}|${stripPositional(issue.trappedBySelector)}|${issue.trappedByProperty}`;
 }
 
 function overflowFingerprint(issue: OverflowIssue): string {
@@ -58,49 +94,45 @@ function stackingFingerprint(issue: StackingIssue): string {
   return `stacking|${issue.selector}|${issue.trappedBySelector}|${issue.trappedByProperty}`;
 }
 
+/**
+ * Matches issues in tiers: exact fingerprints first, then positional-insensitive fingerprints
+ * (so inserting an unrelated sibling that renumbers `:nth-of-type(N)` does not turn a persisting
+ * issue into a "new" + "resolved" pair).
+ */
 function diffIssueCategory<T>(
   baselineIssues: readonly T[],
   currentIssues: readonly T[],
-  fingerprintOf: (issue: T) => string,
+  fingerprintTiers: ReadonlyArray<(issue: T) => string>,
 ): DiffCategoryResult<T> {
-  const baselineCounts = new Map<string, number>();
-  for (const issue of baselineIssues) {
-    const key = fingerprintOf(issue);
-    baselineCounts.set(key, (baselineCounts.get(key) ?? 0) + 1);
+  const unmatchedBaseline = new Set<number>(baselineIssues.map((_, i) => i));
+  const unmatchedCurrent = new Set<number>(currentIssues.map((_, i) => i));
+
+  for (const fingerprintOf of fingerprintTiers) {
+    const pool = new Map<string, number[]>();
+    for (const i of unmatchedBaseline) {
+      const key = fingerprintOf(baselineIssues[i] as T);
+      const list = pool.get(key);
+      if (list) list.push(i);
+      else pool.set(key, [i]);
+    }
+    for (const i of [...unmatchedCurrent]) {
+      const key = fingerprintOf(currentIssues[i] as T);
+      const list = pool.get(key);
+      const match = list?.shift();
+      if (match !== undefined) {
+        unmatchedBaseline.delete(match);
+        unmatchedCurrent.delete(i);
+      }
+    }
   }
 
-  const remainingFromBaseline = new Map(baselineCounts);
   const added: T[] = [];
   const unchanged: T[] = [];
-
-  for (const issue of currentIssues) {
-    const key = fingerprintOf(issue);
-    const count = remainingFromBaseline.get(key) ?? 0;
-    if (count > 0) {
-      remainingFromBaseline.set(key, count - 1);
-      unchanged.push(issue);
-    } else {
-      added.push(issue);
-    }
-  }
-
-  const currentCounts = new Map<string, number>();
-  for (const issue of currentIssues) {
-    const key = fingerprintOf(issue);
-    currentCounts.set(key, (currentCounts.get(key) ?? 0) + 1);
-  }
-
-  const remainingToMatchCurrent = new Map(currentCounts);
-  const resolved: T[] = [];
-  for (const issue of baselineIssues) {
-    const key = fingerprintOf(issue);
-    const count = remainingToMatchCurrent.get(key) ?? 0;
-    if (count > 0) {
-      remainingToMatchCurrent.set(key, count - 1);
-    } else {
-      resolved.push(issue);
-    }
-  }
+  currentIssues.forEach((issue, i) => {
+    if (unmatchedCurrent.has(i)) added.push(issue);
+    else unchanged.push(issue);
+  });
+  const resolved = baselineIssues.filter((_, i) => unmatchedBaseline.has(i));
 
   return { added, resolved, unchanged };
 }
@@ -121,21 +153,18 @@ export function diffLayoutReports(
       ? options.clsRegressionThreshold
       : 0.05;
 
-  const overflow = diffIssueCategory(
-    baseline.overflow,
-    current.overflow,
+  const overflow = diffIssueCategory(baseline.overflow, current.overflow, [
     overflowFingerprint,
-  );
-  const sticky = diffIssueCategory(
-    baseline.sticky,
-    current.sticky,
+    looseOverflowFingerprint,
+  ]);
+  const sticky = diffIssueCategory(baseline.sticky, current.sticky, [
     stickyFingerprint,
-  );
-  const stacking = diffIssueCategory(
-    baseline.stacking,
-    current.stacking,
+    looseStickyFingerprint,
+  ]);
+  const stacking = diffIssueCategory(baseline.stacking, current.stacking, [
     stackingFingerprint,
-  );
+    looseStackingFingerprint,
+  ]);
 
   const clsDelta = Number((current.clsTotal - baseline.clsTotal).toFixed(4));
   const clsRegressed = threshold === 0 ? clsDelta > 0 : clsDelta >= threshold;
@@ -165,7 +194,57 @@ export function diffLayoutReports(
     resolvedCount,
     unchangedCount,
     hasRegressions: addedCount > 0 || clsRegressed,
+    viewportMismatch:
+      baseline.viewport.width !== current.viewport.width ||
+      baseline.viewport.height !== current.viewport.height,
   };
+}
+
+function viewportKey(report: LayoutReport): string {
+  return `${report.viewport.width}x${report.viewport.height}`;
+}
+
+/**
+ * Diffs two multi-viewport report sets (e.g. `AuditUrlResult.reports` from CI runs), pairing
+ * reports by viewport size so mobile is never compared against desktop.
+ */
+export function diffLayoutReportsByViewport(
+  baselines: readonly LayoutReport[],
+  currents: readonly LayoutReport[],
+  options: DiffLayoutReportsOptions = {},
+): LayoutReportSetDiff {
+  const baselineByViewport = new Map<string, LayoutReport>();
+  for (const report of baselines) {
+    if (!baselineByViewport.has(viewportKey(report))) {
+      baselineByViewport.set(viewportKey(report), report);
+    }
+  }
+
+  const diffs: LayoutReportSetDiff['diffs'] = [];
+  const unmatchedCurrent: LayoutReport[] = [];
+  const matchedKeys = new Set<string>();
+  for (const report of currents) {
+    const key = viewportKey(report);
+    const baseline = baselineByViewport.get(key);
+    if (!baseline || matchedKeys.has(key)) {
+      unmatchedCurrent.push(report);
+      continue;
+    }
+    matchedKeys.add(key);
+    diffs.push({ viewport: key, diff: diffLayoutReports(baseline, report, options) });
+  }
+  const unmatchedBaseline = baselines.filter((r) => !matchedKeys.has(viewportKey(r)));
+
+  return {
+    diffs,
+    unmatchedCurrent,
+    unmatchedBaseline,
+    hasRegressions: diffs.some((d) => d.diff.hasRegressions),
+  };
+}
+
+function viewportWarning(diff: LayoutReportDiff): string {
+  return `WARNING: viewport mismatch (baseline ${diff.baselineViewport.width}x${diff.baselineViewport.height} vs current ${diff.currentViewport.width}x${diff.currentViewport.height}); geometry findings are not comparable. Use diffLayoutReportsByViewport().`;
 }
 
 /**
@@ -177,10 +256,15 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
   const header = `[layout-scan diff] ${diff.currentUrl} (${diff.currentViewport.width}x${diff.currentViewport.height}) — +${diff.addedCount} new, -${diff.resolvedCount} resolved, ${diff.unchangedCount} persisting | CLS ${diff.baselineClsTotal.toFixed(3)} -> ${diff.currentClsTotal.toFixed(3)} (${clsSign}${diff.clsDelta.toFixed(3)})${clsFlag}`;
 
   if (!diff.hasRegressions && diff.resolvedCount === 0) {
-    return `${header}\nNo layout regressions or changes detected.`;
+    return diff.viewportMismatch
+      ? `${header}\n${viewportWarning(diff)}\nNo layout regressions or changes detected.`
+      : `${header}\nNo layout regressions or changes detected.`;
   }
 
   const lines: string[] = [header];
+  if (diff.viewportMismatch) {
+    lines.push(viewportWarning(diff));
+  }
 
   if (diff.hasRegressions) {
     lines.push('', '## NEW REGRESSIONS');
