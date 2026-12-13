@@ -1439,7 +1439,7 @@ describe('layout-scan', () => {
   it('CLI prints help, --ci, --snippet, --agent-prompt, --bookmarklet, --version, and rejects unknown flags', () => {
     const help = runCli(['--help']);
     expect(help.exitCode).toBe(0);
-    expect(help.output).toContain('layout-scan v1.2.0');
+    expect(help.output).toContain('layout-scan v1.3.0');
     expect(help.output).toContain('check <url>');
     expect(help.output).toContain('--format <fmt>');
     expect(help.output).toContain('--pr-comment');
@@ -1468,7 +1468,7 @@ describe('layout-scan', () => {
 
     const version = runCli(['--version']);
     expect(version.exitCode).toBe(0);
-    expect(version.output.trim()).toBe('layout-scan v1.2.0');
+    expect(version.output.trim()).toBe('layout-scan v1.3.0');
 
     const bad = runCli(['--nope']);
     expect(bad.exitCode).toBe(1);
@@ -1493,7 +1493,7 @@ describe('layout-scan', () => {
         const stdout = execFileSync(process.execPath, [binLink, '--version'], {
           encoding: 'utf8',
         });
-        expect(stdout.trim()).toBe('layout-scan v1.2.0');
+        expect(stdout.trim()).toBe('layout-scan v1.3.0');
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1568,7 +1568,7 @@ describe('layout-scan', () => {
     });
     expect(init?.result).toMatchObject({
       protocolVersion: '2025-03-26',
-      serverInfo: { name: 'layout-scan', version: '1.2.0' },
+      serverInfo: { name: 'layout-scan', version: '1.3.0' },
     });
 
     const notif = await handleMcpMessage({
@@ -2352,14 +2352,14 @@ describe('layout-scan', () => {
       totalIssues: 4,
     };
 
-    const sarif: SarifLog = formatSarif(report, { toolVersion: '1.2.0' });
+    const sarif: SarifLog = formatSarif(report, { toolVersion: '1.3.0' });
     expect(sarif.version).toBe('2.1.0');
     expect(sarif.$schema).toContain('sarif-schema-2.1.0.json');
     expect(sarif.runs).toHaveLength(1);
 
     const driver = sarif.runs[0]!.tool.driver;
     expect(driver.name).toBe('layout-scan');
-    expect(driver.version).toBe('1.2.0');
+    expect(driver.version).toBe('1.3.0');
     expect(driver.rules.map((r) => r.id)).toEqual([
       'layout-scan/overflow',
       'layout-scan/broken-sticky',
