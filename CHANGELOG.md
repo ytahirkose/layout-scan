@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
 ### Fixed
 - **CLI reports on stdout even when the audit fails**: `check --format sarif > results.sarif` / `--pr-comment > pr.md` previously produced empty files exactly when issues were found (the report went to stderr on exit code 1). Reports now always go to stdout; only usage/runtime errors go to stderr; exit code is still `1` on layout bugs. New `--output <file>` flag. `CliResult` gained optional `stream` / `diagnostics` fields and `writeCliResult()` is exported.
 - **PR comment screenshot**: the CLI no longer embeds the local `--screenshot` path as a (broken) image. Pass `--screenshot-url <url>` to embed; otherwise the file name is mentioned as an artifact (`GitHubPrCommentOptions.screenshotArtifactName`).

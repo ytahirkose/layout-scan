@@ -1,6 +1,6 @@
 # layout-scan Guide & Reference
 
-Complete guide for **`layout-scan` v1.2.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+Complete guide for **`layout-scan` v1.3.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 - **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
