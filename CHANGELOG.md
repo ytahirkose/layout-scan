@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-14
+
+### Fixed
+- **Browser `.d.ts` compatibility:** replaced Node-only `Buffer` in `PageLike.screenshot` return type with `Uint8Array` (which Node's `Buffer` extends), so browser/DOM TypeScript projects without `@types/node` and `skipLibCheck: false` compile cleanly.
+
 ## [1.3.0] - 2026-12-13
 
 ### Fixed

@@ -314,7 +314,7 @@ export interface PageLike {
   /** Optional helper returning the current page URL. */
   url?: () => string;
   /** Optional Playwright/Puppeteer screenshot helper. */
-  screenshot?: (options?: PageScreenshotOptions) => Promise<Uint8Array | Buffer>;
+  screenshot?: (options?: PageScreenshotOptions) => Promise<Uint8Array>;
 }
 
 export type { LayoutVerdictOptions } from './core/verdict';
