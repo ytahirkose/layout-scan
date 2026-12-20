@@ -1,5 +1,12 @@
 import { formatForAgent } from './core/agent-format';
 import {
+  formatAgentSnapshot,
+  type AgentSnapshot,
+  type AgentSnapshotCategory,
+  type AgentSnapshotIssueItem,
+  type AgentSnapshotOptions,
+} from './core/agent-snapshot';
+import {
   diffLayoutReports,
   diffLayoutReportsByViewport,
   formatDiffForAgent,
@@ -30,6 +37,7 @@ import {
 } from './core/dom';
 import { layoutEngine } from './core/engine';
 import { computeClsScore, observeLayoutShifts } from './detectors/cls';
+import { findLowContrastElements } from './detectors/contrast';
 import { findOverflowElements } from './detectors/overflow';
 import {
   diagnoseStackingContext,
@@ -37,6 +45,7 @@ import {
   getStackingContextReason,
 } from './detectors/stacking';
 import { findBrokenSticky } from './detectors/sticky';
+import { findSmallTouchTargets } from './detectors/touch-target';
 import { mountHud } from './overlay/hud';
 import {
   countBlockingIssues,
@@ -115,6 +124,7 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
     hud?.update(report);
     options.onReport?.(report);
     for (const shift of batch) {
+      if (disposed) break;
       options.onClsShift?.(shift, report);
     }
   };
@@ -139,7 +149,10 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
 
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   const onResize = () => {
-    if (resizeTimer) clearTimeout(resizeTimer);
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = null;
+    }
     resizeTimer = setTimeout(refresh, 120);
   };
 
@@ -149,7 +162,10 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
     if (disposed) return;
     disposed = true;
     window.removeEventListener('resize', onResize);
-    if (resizeTimer) clearTimeout(resizeTimer);
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = null;
+    }
     if (clsRafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(clsRafId);
       clsRafId = null;
@@ -190,8 +206,11 @@ export {
   diffLayoutReportsByViewport,
   extractReactSource,
   findBrokenSticky,
+  findLowContrastElements,
   findOverflowElements,
+  findSmallTouchTargets,
   findTrappedZIndexElements,
+  formatAgentSnapshot,
   formatDiffForAgent,
   formatForAgent,
   formatGitHubPrComment,
@@ -205,6 +224,10 @@ export {
 };
 
 export type {
+  AgentSnapshot,
+  AgentSnapshotCategory,
+  AgentSnapshotIssueItem,
+  AgentSnapshotOptions,
   DiffCategoryResult,
   DiffLayoutReportsOptions,
   FormatSarifOptions,
@@ -226,6 +249,7 @@ export type {
   ClsIssue,
   ClsRectSnapshot,
   ClsSourceInfo,
+  ContrastIssue,
   LayoutReport,
   LayoutScanOptions,
   OverflowIssue,
@@ -238,4 +262,5 @@ export type {
   StackingIssue,
   StickyFailureReason,
   StickyIssue,
+  TouchTargetIssue,
 } from './types';

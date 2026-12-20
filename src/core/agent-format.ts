@@ -13,7 +13,13 @@ function formatReactTag(source?: ReactSourceInfo): string {
  * for pasting directly into AI coding agents (Claude Code, Cursor, Codex).
  */
 export function formatForAgent(report: LayoutReport): string {
-  const header = `[layout-scan] ${report.url} — ${report.totalIssues} issue(s) (CLS: ${report.clsTotal.toFixed(3)}, Overflow: ${report.overflow.length}, Sticky: ${report.sticky.length}, Stacking: ${report.stacking.length}) | viewport ${report.viewport.width}x${report.viewport.height}`;
+  const touchTargets = report.touchTargets ?? [];
+  const contrast = report.contrast ?? [];
+  const a11ySummary =
+    touchTargets.length > 0 || contrast.length > 0
+      ? `, Touch: ${touchTargets.length}, Contrast: ${contrast.length}`
+      : '';
+  const header = `[layout-scan] ${report.url} — ${report.totalIssues} issue(s) (CLS: ${report.clsTotal.toFixed(3)}, Overflow: ${report.overflow.length}, Sticky: ${report.sticky.length}, Stacking: ${report.stacking.length}${a11ySummary}) | viewport ${report.viewport.width}x${report.viewport.height}`;
 
   if (report.totalIssues === 0) {
     return `${header}\nNo layout bugs detected.`;
@@ -72,6 +78,30 @@ export function formatForAgent(report: LayoutReport): string {
         : '';
       lines.push(
         `- ${severityPrefix}${item.selector} (z-index: ${item.zIndex})${formatReactTag(item.reactSource)} | trapped by ${item.trappedBySelector} (${item.trappedByProperty}: ${item.trappedByValue}, z-index: ${item.trappedByZIndex})${formatReactTag(item.trappedByReactSource)}${competitorInfo}`,
+        `  fix: ${item.suggestedFix}`,
+      );
+    }
+  }
+
+  if (touchTargets.length > 0) {
+    lines.push('', '## TOUCH TARGETS');
+    for (const item of touchTargets) {
+      const severityPrefix = item.severity === 'error' ? '[ERROR] ' : '[WARN] ';
+      const crowdInfo = item.crowded
+        ? ` | crowded near ${item.nearestNeighborSelector} (gap ${item.nearestNeighborGapPx}px)`
+        : '';
+      lines.push(
+        `- ${severityPrefix}${item.selector} | ${item.width}x${item.height}px (< ${item.minRequired}px)${crowdInfo}${formatReactTag(item.reactSource)}`,
+        `  fix: ${item.suggestedFix}`,
+      );
+    }
+  }
+
+  if (contrast.length > 0) {
+    lines.push('', '## CONTRAST');
+    for (const item of contrast) {
+      lines.push(
+        `- ${item.selector} | ${item.contrastRatio.toFixed(2)}:1 < ${item.requiredRatio}:1 (${item.foregroundColor} on ${item.backgroundColor}, ${item.fontSizePx}px${item.isLargeText ? ' large' : ''})${formatReactTag(item.reactSource)}`,
         `  fix: ${item.suggestedFix}`,
       );
     }

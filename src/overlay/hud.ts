@@ -475,6 +475,8 @@ export function mountHud(
   let previousDocCursor: string | null = null;
   let lastHoveredEl: Element | null = null;
   let repositionRaf: number | null = null;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
 
   let inspectedState: {
     targetRef: WeakRef<Element> | undefined;
@@ -864,16 +866,29 @@ export function mountHud(
   copyBtn.addEventListener('click', async () => {
     const formatted = formatForAgent(currentReport);
     const copied = await copyText(formatted);
+    if (destroyed) return;
     copyBtn.textContent = copied ? 'Copied!' : 'Formatted (Check Console)';
     if (!copied && typeof console !== 'undefined') {
       console.info(formatted);
     }
-    setTimeout(() => {
-      copyBtn.textContent = 'Copy for Agent';
+    if (copyResetTimer !== null) {
+      clearTimeout(copyResetTimer);
+    }
+    copyResetTimer = setTimeout(() => {
+      copyResetTimer = null;
+      if (!destroyed) {
+        copyBtn.textContent = 'Copy for Agent';
+      }
     }, 1500);
   });
 
   const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    if (copyResetTimer !== null) {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = null;
+    }
     if (repositionRaf !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(repositionRaf);
       repositionRaf = null;

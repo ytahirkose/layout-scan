@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
+### Added
+- **Touch Target Size Detector (`src/detectors/touch-target.ts`, `findSmallTouchTargets`)**: Checks visible, enabled, non-`aria-hidden` interactive elements (`button`, `a[href]`, `input:not([type="hidden"])`, `select`, `textarea`, `[role="button"]`, `[role="link"]`, `[tabindex]:not([tabindex="-1"])`) against `minTouchTargetPx` (default `44` on viewports `<= 1024px`, `24` on desktop). Marks `< 24px` as `severity: 'error'` (WCAG 2.2 SC 2.5.8) with crowding/spacing detection against the nearest non-nested interactive neighbor (`< 24px` gap), and `>= 24px && < minTouchTargetPx` as `severity: 'warning'`.
+- **WCAG Color Contrast Detector (`src/detectors/contrast.ts`, `findLowContrastElements`)**: Zero-dependency CSS color parser supporting `rgb()`, `rgba()`, modern space-separated `rgb(r g b / a)`, `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `transparent`, and all standard CSS Color 4 named colors with ancestor alpha compositing (white `#ffffff` canvas fallback), ancestor `opacity` multiplication, and non-solid `background-image` gradient/image bailout. Checks WCAG 2.1/2.2 AA `4.5:1` (normal text) and `3:1` (large text `>= 24px` or `>= 18.66px` bold) and emits a deterministic hue-preserving compliant `suggestedColor` hex fix.
+- **Token-Efficient Agent Layout Snapshot (`formatAgentSnapshot` + MCP `get_layout_snapshot`)**: Compact `'text'` (default) or minified `'json'` summary with severity counts, top `maxPerCategory` issues sorted by severity, selector, concise fix, and React `file:line` without verbose bounding rects unless `includeRects: true`. Registered as `get_layout_snapshot` in `layout-scan mcp` with identical URL policy guards (`--allow-file-urls`, `--allowed-hosts`) as `audit_url`.
+- **Opt-In Accessibility CI Gate (`--check-a11y` / `failOn.touchTargets` / `failOn.contrast`)**: Wired `touchTargets` and `contrast` (both optional on `LayoutReport` for 1.3 baseline compatibility) into `scanLayout`, `auditPageLayout`, `formatSarif` (`layout-scan/touch-target`, `layout-scan/contrast`), `formatForAgent`, `formatGitHubPrComment`, `diffLayoutReports`, and `isLayoutReportFailing`. CI failure flags default to `false` for 100% backwards compatibility.
+- **Security Policy (`SECURITY.md`)**: Documented supported versions, vulnerability reporting, MCP URL/SSRF/`--allow-file-urls`/`--allowed-hosts` threat model, CDP loopback hardening, and output safety.
+
+### Fixed
+- **PR Comment Markdown/URL Hardening (`src/core/pr-comment.ts`)**: Restricted `screenshotUrl` to `http://`/`https://` (escaping parentheses and angle brackets, rejecting `javascript:`/`data:`), sanitized inline code/heading strings against newlines and backticks, and sized code fences dynamically to prevent triple-backtick breakout from untrusted selectors/URLs.
+- **CDP & MCP Hardening & Resource Leaks (`src/cli.ts`)**: Validated CDP `webSocketDebuggerUrl` against `127.0.0.1`/`localhost` and expected port; added `close` handler, `waitForEvent` timer cancellation, and `ws.send` try/catch in `SimpleCdpClient`; detached startup `stderr`/`error`/`exit` listeners and capped `stderrBuf` in `auditViaNodeCdp`; waited for child exit (with `SIGKILL` fallback) before removing temp browser profile dirs; capped MCP stdio lines at `10 MiB`; guarded `!Array.isArray(params.arguments)`; failed closed on empty/missing `--allowed-hosts`; tightened `isDirectCliExecution` to match `path.basename`.
+- **Engine Accuracy & Edge Cases (`src/core/engine.ts`)**: Replaced regex backtracking in `parseReactDebugStack` with linear `lastIndexOf(':')` parsing; added shadow-host cycle guard in `isIgnoredElement`; supported percentage `opacity` values in `getStackingContextReason`; checked CSS `z-index` applicability and disconnected shadow-tree `compareDocumentPosition` bit in `findStackingCompetitor`; stopped treating `position: fixed` elements as clipped by non-containing-block `overflow-x: hidden` ancestors in `isClippedByAncestor`; guarded `computeClsScore` against non-finite inputs; clamped `waitForClsMs`.
+- **SARIF Path Traversal Hardening (`src/core/sarif.ts`)**: Prevented `..` segments from escaping `%SRCROOT%` in `normalizeSourceArtifact`.
+- **HUD & Session Cleanup (`src/overlay/hud.ts`, `src/index.ts`)**: Cleared `copyResetTimer` and guarded post-await updates on HUD `destroy()`; reset `resizeTimer` to `null` and broke out of CLS callback loop if `stopLayoutScan()` is called during dispatch.
+- **Demo XSS Escape (`demo/index.html`)**: Escaped `"` and `'` in `escapeHtml` and updated demo version references to `v1.4.0`.
+
 ## [1.3.1] - 2026-12-14
 
 ### Fixed

@@ -1,39 +1,32 @@
 # AGENTS.md — AI Coding Agent Guide for `layout-scan`
 
-This package provides deterministic CSS geometry and layout-engine diagnostics so AI coding agents stop guessing CSS hacks (`z-[99999]`, `overflow-x: hidden` on `body`, arbitrary `!important` overrides).
+This package provides deterministic CSS geometry, CLS, and WCAG touch-target/contrast diagnostics so AI coding agents stop guessing CSS hacks (`z-[99999]`, `overflow-x: hidden` on `body`, arbitrary `!important` overrides).
 
 ## Core Rules for Agents
 
-1. **Never guess CSS fixes blindly.** Before editing `z-index`, `overflow`, or `position: sticky`, inspect the root cause with `npx layout-scan check <url>`, `layout-scan` MCP (`audit_url`), or `layout-scan/playwright`.
-2. **Use `expectNoLayoutBugs(page)` in Playwright tests** to verify mobile (`375x812`) and desktop (`1280x800`) viewports after UI changes.
-3. **Read `formatForAgent(report)` sections directly**:
-   - `## TRAPPED Z-INDEX`: Look at `trapped by <selector> (<property>: <value>)`. Either remove/relocate that stacking-context trigger (`transform`, `opacity < 1`, `backdrop-filter`, `isolation: isolate`, `contain`, `will-change`, low `z-index`) OR portal the floating element to `document.body`. Raising the child's `z-index` inside a trapped context will NOT fix it. Native `:modal` / `:popover-open` top-layer elements and `#__next` / `#root` / `#app` / `[data-radix-portal]` / `[data-overlay-container]` `isolation: isolate` wrappers are already exempted.
-   - `## BROKEN STICKY`: Look at `reason=` and `blocker:`.
-     - `ancestor-overflow` with `overflow: hidden` -> replace with `overflow: clip` (CSS `overflow: clip` does NOT break `position: sticky`) or remove `overflow` from the ancestor.
-     - `missing-inset` -> add `top: 0` (or `bottom`/`left`/`right`).
-     - `no-scroll-room` -> ensure parent size exceeds the sticky element along the active sticky axis (or remove `align-self: stretch`).
-   - `## OVERFLOW`: Fix the specific overflowing element (`max-width: 100%`, `min-width: 0` on flex/grid children, or responsive wrapping). Do NOT slap `overflow-x: hidden` onto `html`/`body` as a band-aid, because that breaks `position: sticky`.
-   - `## CLS`: Reserve explicit dimensions (`aspect-ratio`, `width`/`height`, or `min-height` skeleton) on async content above the shifted element.
+1. **Never guess CSS fixes blindly.** Inspect the root cause with `npx layout-scan check <url>`, `layout-scan` MCP (`get_layout_snapshot` for low token budget, `audit_url` for full diagnostics), or `layout-scan/playwright`.
+2. **Use `expectNoLayoutBugs(page)` in Playwright tests** across mobile (`375x812`) and desktop (`1280x800`) viewports after UI changes. Pass `failOn: { touchTargets: true, contrast: true }` (or CLI `--check-a11y`) to enforce WCAG gates.
+3. **Read diagnostic sections directly**:
+   - `## TRAPPED Z-INDEX`: Look at `trapped by <selector> (<property>: <value>)`. Remove/relocate that stacking-context trigger (`transform`, `opacity < 1`, `backdrop-filter`, `isolation: isolate`, `contain`, `will-change`, low `z-index`) OR portal the floating element to `document.body`.
+   - `## BROKEN STICKY`: Replace `overflow: hidden` with `overflow: clip`, add an explicit inset (`top: 0`), or ensure parent size exceeds sticky size along the active axis.
+   - `## OVERFLOW`: Fix the overflowing child (`max-width: 100%`, `min-width: 0` on flex/grid children). Never put `overflow-x: hidden` on `html`/`body` as a band-aid.
+   - `## CLS`: Reserve explicit dimensions (`aspect-ratio`, `width`/`height`, or `min-height`) above shifted elements.
+   - `## TOUCH TARGETS`: Enlarge targets `< 24px` (WCAG 2.2 AA error) / `< 44px` (mobile/tablet default warning) via `min-width`/`min-height` or padding, and separate crowded interactive neighbors (`>= 24px` gap).
+   - `## CONTRAST`: Apply the emitted deterministic `suggestedColor` hex value (meets `4.5:1` normal / `3:1` large text against composited ancestor backgrounds).
 
-## Quick Verification Commands
+## Repo Commands & Architecture
 
 ```bash
-# Audit any live dev URL from terminal (optionally emitting PR Markdown + annotated PNG)
-npx layout-scan check http://localhost:3000
-npx layout-scan check http://localhost:3000 --pr-comment --screenshot layout-report.png
-
-# Wire MCP server for Claude Code
-claude mcp add layout-scan -- npx -y layout-scan mcp
+npm run typecheck    # tsc --noEmit
+npm run lint         # eslint src
+npm run build        # tsup (ESM + CJS + d.ts/d.cts + dist/cli.cjs)
+npm test             # vitest run (build first so dist/cli.cjs symlink check tests 1.4.0)
+node dist/cli.cjs --version
 ```
 
-```ts
-// Browser / unit test
-import { scanLayout, formatForAgent, formatGitHubPrComment } from 'layout-scan';
-const report = scanLayout();
-console.log(formatForAgent(report));
-
-// Playwright E2E guard & annotated screenshot
-import { expectNoLayoutBugs, captureAnnotatedScreenshot } from 'layout-scan/playwright';
-const pwReport = await expectNoLayoutBugs(page, { maxCls: 0.1 });
-await captureAnnotatedScreenshot(page, pwReport, 'layout-report.png');
-```
+- **`src/core/engine.ts`**: Single self-contained engine factory (`createLayoutEngine()`) bundled at build time via `scripts/engine-source.mjs` (`virtual:layout-scan-engine-source`) for Playwright/CDP. Keep it free of external runtime imports.
+- **`src/detectors/*`**: Thin wrappers delegating to `layoutEngine` (`overflow`, `sticky`, `stacking`, `cls`, `touch-target`, `contrast`).
+- **`src/core/verdict.ts`**: Single source of truth for CI pass/fail (`touchTargets`, `contrast`, and `latentStacking` default to `false` for backwards compatibility).
+- **`src/core/agent-snapshot.ts`**: Token-efficient `formatAgentSnapshot(report, options?)` formatter powering MCP `get_layout_snapshot`.
+- **`src/cli.ts`**: `check` CLI + zero-dep stdio MCP server (`audit_url`, `get_layout_snapshot`, `get_ci_guard`). Keep URL policy guards identical on `audit_url` and `get_layout_snapshot`.
+- **Public `.d.ts` / `.d.cts` invariant**: Never leak Node-only types (`Buffer`, `BufferEncoding`, `NodeJS.Timeout`) into `src/index.ts`, `src/playwright.ts`, or `src/types.ts`.

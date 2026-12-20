@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { formatForAgent } from './core/agent-format';
+import { formatAgentSnapshot } from './core/agent-snapshot';
 import {
   DEFAULT_PAGE_AUDIT_MAX_DEPTH,
   evaluatePageWithPageLike,
@@ -37,6 +38,8 @@ export interface AuditUrlOptions {
   minZIndexThreshold?: number;
   maxDepth?: number;
   screenshotPath?: string;
+  /** Opt in to failing on WCAG touch-target and color-contrast findings. Defaults to `false`. */
+  checkA11y?: boolean;
 }
 
 export interface AuditUrlResult {
@@ -103,19 +106,20 @@ const SUPPORTED_MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const HELP_TEXT = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
 
 Usage:
-  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--check-a11y] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
   npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
   npx layout-scan [options]
 
 Commands:
   check <url>          Audit a live URL via Playwright or local Chrome/Edge CDP (exits 1 on layout bugs)
-  mcp                  Start zero-dependency stdio JSON-RPC 2.0 MCP server (tools: audit_url, get_ci_guard)
+  mcp                  Start zero-dependency stdio JSON-RPC 2.0 MCP server (tools: audit_url, get_layout_snapshot, get_ci_guard)
 
 Check Options:
   --mobile             Audit mobile viewport (375x812)
   --desktop            Audit desktop viewport (1280x800)
   --max-cls <n>        Maximum allowed CLS session score (default: 0.1)
   --wait-cls <ms>      Wait duration after load to observe CLS shifts (default: 250)
+  --check-a11y         Fail on WCAG 2.2 touch-target (<24px/<44px) and color-contrast (<4.5:1/<3:1) findings
   --format <fmt>       Output format: agent (default), json, pr-comment, or sarif
   --json               Emit machine-readable JSON output
   --pr-comment         Emit GitHub Pull Request Markdown summary comment
@@ -215,8 +219,15 @@ function normalizeCheckUrl(rawUrl: string): string {
   return parsed.href;
 }
 
-function doesReportFail(report: LayoutReport, maxCls: number): boolean {
-  return isLayoutReportFailing(report, { maxCls });
+function doesReportFail(
+  report: LayoutReport,
+  maxCls: number,
+  checkA11y = false,
+): boolean {
+  return isLayoutReportFailing(report, {
+    maxCls,
+    failOn: checkA11y ? { touchTargets: true, contrast: true } : {},
+  });
 }
 
 function hasNativeWebSocket(): boolean {
@@ -354,17 +365,34 @@ async function createCdpTarget(port: number): Promise<CdpTargetInfo> {
   if (!json.id || !json.webSocketDebuggerUrl) {
     throw new Error('CDP target response did not include webSocketDebuggerUrl.');
   }
+  let parsedWs: URL;
+  try {
+    parsedWs = new URL(json.webSocketDebuggerUrl);
+  } catch {
+    throw new Error('CDP target returned an invalid webSocketDebuggerUrl.');
+  }
+  if (
+    parsedWs.protocol !== 'ws:' ||
+    (parsedWs.hostname !== '127.0.0.1' && parsedWs.hostname !== 'localhost') ||
+    parsedWs.port !== String(port)
+  ) {
+    throw new Error(
+      `CDP target returned an unexpected WebSocket endpoint (${json.webSocketDebuggerUrl}).`,
+    );
+  }
   return { id: json.id, webSocketDebuggerUrl: json.webSocketDebuggerUrl };
 }
 
 class SimpleCdpClient {
   private readonly ws: WebSocket;
   private nextId = 1;
+  private closed = false;
   private readonly pending = new Map<
     number,
     { resolve: (val: unknown) => void; reject: (err: Error) => void }
   >();
   private readonly eventListeners = new Map<string, Set<(params: unknown) => void>>();
+  private readonly eventCancelers = new Set<() => void>();
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
@@ -390,13 +418,28 @@ class SimpleCdpClient {
         } else if (msg.method) {
           const listeners = this.eventListeners.get(msg.method);
           if (listeners) {
-            for (const fn of listeners) fn(msg.params);
+            for (const fn of [...listeners]) fn(msg.params);
           }
         }
       } catch {
         // Ignore malformed frame
       }
     });
+    ws.addEventListener('close', () => {
+      this.cleanupPending('CDP connection closed');
+    });
+  }
+
+  private cleanupPending(reason: string): void {
+    this.closed = true;
+    for (const [, entry] of this.pending) {
+      entry.reject(new Error(reason));
+    }
+    this.pending.clear();
+    for (const cancel of [...this.eventCancelers]) {
+      cancel();
+    }
+    this.eventCancelers.clear();
   }
 
   static connect(wsUrl: string): Promise<SimpleCdpClient> {
@@ -428,6 +471,9 @@ class SimpleCdpClient {
   }
 
   send<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (this.closed) {
+      return Promise.reject(new Error('CDP connection closed'));
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -446,11 +492,18 @@ class SimpleCdpClient {
         },
       });
 
-      this.ws.send(JSON.stringify({ id, method, params }));
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
   waitForEvent(method: string, timeoutMs = 20_000): Promise<void> {
+    if (this.closed) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
       const set = this.eventListeners.get(method) ?? new Set();
@@ -461,20 +514,19 @@ class SimpleCdpClient {
         settled = true;
         clearTimeout(timer);
         set.delete(listener);
+        this.eventCancelers.delete(finish);
         resolve();
       };
 
       const listener = () => finish();
       const timer = setTimeout(finish, timeoutMs);
+      this.eventCancelers.add(finish);
       set.add(listener);
     });
   }
 
   close(): void {
-    for (const [, entry] of this.pending) {
-      entry.reject(new Error('CDP connection closed'));
-    }
-    this.pending.clear();
+    this.cleanupPending('CDP connection closed');
     try {
       this.ws.close();
     } catch {
@@ -518,6 +570,7 @@ async function auditViaNodeCdp(
   viewports: ViewportSpec[],
   auditInput: PageAuditInput,
   maxCls: number,
+  checkA11y: boolean,
   screenshotPath?: string,
 ): Promise<LayoutReport[]> {
   if (!hasNativeWebSocket()) {
@@ -554,32 +607,56 @@ async function auditViaNodeCdp(
   try {
     const cdpPort = await new Promise<number>((resolve, reject) => {
       let stderrBuf = '';
-      const timer = setTimeout(() => {
-        reject(new Error(`Timed out waiting for headless browser (${browserBin}) DevTools port.`));
-      }, 12_000);
+      let settled = false;
 
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderrBuf += chunk.toString('utf8');
+      const detach = () => {
+        clearTimeout(timer);
+        child.stderr.off('data', onData);
+        child.off('error', onError);
+        child.off('exit', onExit);
+      };
+
+      const onData = (chunk: Buffer) => {
+        if (settled) return;
+        if (stderrBuf.length < 65_536) {
+          stderrBuf += chunk.toString('utf8');
+        }
         const match = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
         if (match?.[1]) {
-          clearTimeout(timer);
+          settled = true;
+          detach();
           resolve(Number.parseInt(match[1], 10));
         }
-      });
+      };
 
-      child.once('error', (err) => {
-        clearTimeout(timer);
+      const onError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        detach();
         reject(err);
-      });
+      };
 
-      child.once('exit', (code) => {
-        clearTimeout(timer);
+      const onExit = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        detach();
         reject(
           new Error(
             `Headless browser exited early (code ${String(code)}). ${stderrBuf.trim()}`,
           ),
         );
-      });
+      };
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        detach();
+        reject(new Error(`Timed out waiting for headless browser (${browserBin}) DevTools port.`));
+      }, 12_000);
+
+      child.stderr.on('data', onData);
+      child.once('error', onError);
+      child.once('exit', onExit);
     });
 
     const reports: LayoutReport[] = [];
@@ -635,7 +712,7 @@ async function auditViaNodeCdp(
         }
         reports.push(report);
 
-        const failed = doesReportFail(report, maxCls);
+        const failed = doesReportFail(report, maxCls, checkA11y);
         if (
           screenshotPath &&
           (!capturedScreenshot || (!capturedFromFailure && failed))
@@ -660,10 +737,27 @@ async function auditViaNodeCdp(
 
     return reports;
   } finally {
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // ignore
+    if (child.exitCode === null) {
+      const exited = new Promise<void>((resolve) => {
+        const killTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          resolve();
+        }, 1_000);
+        child.once('exit', () => {
+          clearTimeout(killTimer);
+          resolve();
+        });
+      });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      await exited;
     }
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true });
@@ -686,6 +780,7 @@ export async function auditUrlWithBrowser(
       ? options.viewports
       : [MOBILE_VIEWPORT, DESKTOP_VIEWPORT];
   const maxCls = options.maxCls ?? 0.1;
+  const checkA11y = options.checkA11y === true;
   const screenshotPath = options.screenshotPath;
   const auditInput: PageAuditInput = {
     overflowTolerance: options.overflowTolerance ?? 1,
@@ -724,7 +819,7 @@ export async function auditUrlWithBrowser(
             const report = await evaluatePageWithPageLike(page, auditInput);
             pwReports.push(report);
 
-            const failed = doesReportFail(report, maxCls);
+            const failed = doesReportFail(report, maxCls, checkA11y);
             if (
               screenshotPath &&
               (!capturedScreenshot || (!capturedFromFailure && failed))
@@ -755,11 +850,12 @@ export async function auditUrlWithBrowser(
       viewports,
       auditInput,
       maxCls,
+      checkA11y,
       screenshotPath,
     );
   }
 
-  const passed = !reports.some((report) => doesReportFail(report, maxCls));
+  const passed = !reports.some((report) => doesReportFail(report, maxCls, checkA11y));
   return { url, passed, maxCls, reports };
 }
 
@@ -772,6 +868,7 @@ function parseCheckArgs(argv: string[]):
       viewports: ViewportSpec[];
       maxCls: number;
       waitForClsMs: number;
+      checkA11y: boolean;
       format: CheckOutputFormat;
       json: boolean;
       prComment: boolean;
@@ -785,6 +882,7 @@ function parseCheckArgs(argv: string[]):
   let desktop = false;
   let maxCls = 0.1;
   let waitForClsMs = 250;
+  let checkA11y = false;
   let format: CheckOutputFormat | undefined;
   let json = false;
   let prComment = false;
@@ -814,6 +912,8 @@ function parseCheckArgs(argv: string[]):
       mobile = true;
     } else if (arg === '--desktop') {
       desktop = true;
+    } else if (arg === '--check-a11y') {
+      checkA11y = true;
     } else if (arg === '--json') {
       json = true;
       format = 'json';
@@ -903,6 +1003,7 @@ function parseCheckArgs(argv: string[]):
     viewports,
     maxCls,
     waitForClsMs,
+    checkA11y,
     format: format ?? 'agent',
     json,
     prComment,
@@ -967,6 +1068,7 @@ export async function runCliAsync(
         maxCls: parsed.maxCls,
         waitForClsMs: parsed.waitForClsMs,
         screenshotPath: parsed.screenshotPath,
+        ...(parsed.checkA11y ? { checkA11y: true } : {}),
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -980,6 +1082,7 @@ export async function runCliAsync(
           ? `${formatGitHubPrComment(result.reports, {
               url: result.url || parsed.url,
               maxCls: result.maxCls,
+              ...(parsed.checkA11y ? { failOn: { touchTargets: true, contrast: true } } : {}),
               screenshotUrl: parsed.screenshotUrl,
               screenshotArtifactName:
                 !parsed.screenshotUrl && parsed.screenshotPath
@@ -1027,7 +1130,7 @@ const MCP_TOOLS = [
   {
     name: 'audit_url',
     description:
-      'Audits a web page URL for CSS layout bugs (trapped z-index stacking contexts, broken position: sticky, horizontal overflow, and Core Web Vitals CLS) at mobile (375x812) and/or desktop (1280x800) viewports, returning exact root causes and minimal CSS fixes.',
+      'Audits a web page URL for CSS layout bugs (trapped z-index stacking contexts, broken position: sticky, horizontal overflow, Core Web Vitals CLS, plus WCAG 2.2 touch-target sizes and color contrast) at mobile (375x812) and/or desktop (1280x800) viewports, returning exact root causes and minimal CSS fixes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1051,6 +1154,66 @@ const MCP_TOOLS = [
           type: 'number',
           default: 250,
           description: 'Milliseconds to wait after load to collect async layout shifts.',
+        },
+        checkA11y: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Fail on WCAG 2.2 touch-target and color-contrast findings in addition to geometry/CLS checks.',
+        },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'get_layout_snapshot',
+    description:
+      'Returns a token-efficient layout snapshot for a web page URL optimized for LLM context budgets (severity counts, top issues per category with selector, concise fix, and React file:line; omits raw bounding rects unless includeRects is true).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description:
+            'HTTP or HTTPS URL to inspect (e.g. http://localhost:3000). file:// URLs require the server to be started with --allow-file-urls.',
+        },
+        viewport: {
+          type: 'string',
+          enum: ['mobile', 'desktop', 'both'],
+          default: 'both',
+          description: 'Viewport preset to audit: mobile (375x812), desktop (1280x800), or both.',
+        },
+        maxCls: {
+          type: 'number',
+          default: 0.1,
+          description: 'Maximum allowed CLS session-window score threshold.',
+        },
+        waitForClsMs: {
+          type: 'number',
+          default: 250,
+          description: 'Milliseconds to wait after load to collect async layout shifts.',
+        },
+        maxPerCategory: {
+          type: 'number',
+          default: 5,
+          description: 'Maximum number of top issues included per category.',
+        },
+        format: {
+          type: 'string',
+          enum: ['text', 'json'],
+          default: 'text',
+          description: 'Compact output format: text (default) or minified json.',
+        },
+        includeRects: {
+          type: 'boolean',
+          default: false,
+          description: 'Include raw element bounding rect coordinates (defaults to false).',
+        },
+        checkA11y: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Fail verdict on WCAG 2.2 touch-target and color-contrast findings (defaults to false).',
         },
       },
       required: ['url'],
@@ -1203,7 +1366,7 @@ export async function handleMcpMessage(
   if (method === 'tools/call') {
     const toolName = typeof params.name === 'string' ? params.name : '';
     const args =
-      params.arguments && typeof params.arguments === 'object'
+      params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
         ? (params.arguments as Record<string, unknown>)
         : {};
 
@@ -1234,7 +1397,7 @@ export async function handleMcpMessage(
       };
     }
 
-    if (toolName === 'audit_url') {
+    if (toolName === 'audit_url' || toolName === 'get_layout_snapshot') {
       const url = typeof args.url === 'string' ? args.url.trim() : '';
       if (!url) {
         return {
@@ -1254,7 +1417,7 @@ export async function handleMcpMessage(
           id,
           result: {
             isError: true,
-            content: [{ type: 'text', text: `audit_url rejected: ${urlPolicyError}` }],
+            content: [{ type: 'text', text: `${toolName} rejected: ${urlPolicyError}` }],
           },
         };
       }
@@ -1278,10 +1441,56 @@ export async function handleMcpMessage(
         args.waitForClsMs >= 0
           ? args.waitForClsMs
           : 250;
+      const checkA11y = args.checkA11y === true;
 
       try {
         const auditor = deps.auditUrl ?? auditUrlWithBrowser;
-        const result = await auditor({ url, viewports, maxCls, waitForClsMs });
+        const result = await auditor({
+          url,
+          viewports,
+          maxCls,
+          waitForClsMs,
+          ...(checkA11y ? { checkA11y: true } : {}),
+        });
+
+        if (toolName === 'get_layout_snapshot') {
+          const snapshotFormat = args.format === 'json' ? 'json' : 'text';
+          const maxPerCategory =
+            typeof args.maxPerCategory === 'number' &&
+            Number.isFinite(args.maxPerCategory) &&
+            args.maxPerCategory >= 1
+              ? Math.floor(args.maxPerCategory)
+              : 5;
+          const includeRects = args.includeRects === true;
+          const snapshots = result.reports.map((r) =>
+            formatAgentSnapshot(r, {
+              format: snapshotFormat,
+              maxPerCategory,
+              includeRects,
+            }),
+          );
+          const text =
+            snapshotFormat === 'json'
+              ? snapshots.length === 1
+                ? (snapshots[0] ?? '{}')
+                : JSON.stringify({
+                    url: result.url,
+                    passed: result.passed,
+                    maxCls: result.maxCls,
+                    snapshots: snapshots.map((s) => JSON.parse(s) as unknown),
+                  })
+              : `${snapshots.join('\n\n')}\n\nstatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`;
+
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: false,
+              content: [{ type: 'text', text }],
+            },
+          };
+        }
+
         const summary = result.reports.map((r) => formatForAgent(r)).join('\n\n');
         return {
           jsonrpc: '2.0',
@@ -1303,7 +1512,7 @@ export async function handleMcpMessage(
           id,
           result: {
             isError: true,
-            content: [{ type: 'text', text: `audit_url failed: ${msg}` }],
+            content: [{ type: 'text', text: `${toolName} failed: ${msg}` }],
           },
         };
       }
@@ -1379,14 +1588,34 @@ export function startMcpStdioServer(
     chain = chain.then(() => processLine(line)).catch(() => undefined);
   };
 
+  const MAX_LINE_BYTES = 10 * 1024 * 1024;
   inputStream.setEncoding?.('utf8');
   inputStream.on('data', (chunk: string | Buffer) => {
     buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (buffer.length > MAX_LINE_BYTES && !buffer.includes('\n')) {
+      buffer = '';
+      const errRes: JsonRpcResponse = {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Request exceeds maximum line size (10 MiB)' },
+      };
+      outputStream.write(`${JSON.stringify(errRes)}\n`);
+      return;
+    }
     let newlineIndex = buffer.indexOf('\n');
     while (newlineIndex !== -1) {
       const line = buffer.slice(0, newlineIndex);
       buffer = buffer.slice(newlineIndex + 1);
-      enqueue(line);
+      if (line.length > MAX_LINE_BYTES) {
+        const errRes: JsonRpcResponse = {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Request exceeds maximum line size (10 MiB)' },
+        };
+        outputStream.write(`${JSON.stringify(errRes)}\n`);
+      } else {
+        enqueue(line);
+      }
       newlineIndex = buffer.indexOf('\n');
     }
   });
@@ -1434,19 +1663,15 @@ export function isDirectCliExecution(
 ): boolean {
   if (isRequireMain) return true;
   if (typeof argv1 !== 'string' || !argv1) return false;
+  const isCliFile = (filePath: string): boolean => {
+    const base = path.basename(filePath);
+    return base === 'cli.cjs' || base === 'cli.js' || base === 'cli.ts';
+  };
   try {
     const resolved = fs.realpathSync(argv1);
-    return (
-      resolved.endsWith('cli.cjs') ||
-      resolved.endsWith('cli.js') ||
-      resolved.endsWith('cli.ts')
-    );
+    return isCliFile(resolved);
   } catch {
-    return (
-      argv1.endsWith('cli.cjs') ||
-      argv1.endsWith('cli.js') ||
-      argv1.endsWith('cli.ts')
-    );
+    return isCliFile(argv1);
   }
 }
 
@@ -1463,12 +1688,23 @@ if (isDirectCliExecution()) {
       : hostsFlagIndex === -1
         ? undefined
         : mcpArgs[hostsFlagIndex + 1];
-    startMcpStdioServer(process.stdin, process.stdout, {
-      ...(mcpArgs.includes('--allow-file-urls') ? { allowFileUrls: true } : {}),
-      ...(hostsRaw
-        ? { allowedHosts: hostsRaw.split(',').map((h) => h.trim()).filter(Boolean) }
-        : {}),
-    });
+    const parsedHosts = hostsRaw
+      ? hostsRaw.split(',').map((h) => h.trim()).filter(Boolean)
+      : [];
+    if (
+      hostsFlagIndex !== -1 &&
+      (!hostsRaw || hostsRaw.startsWith('--') || parsedHosts.length === 0)
+    ) {
+      process.stderr.write(
+        '[layout-scan] Error: --allowed-hosts requires a comma-separated list of hostnames.\n',
+      );
+      process.exitCode = 1;
+    } else {
+      startMcpStdioServer(process.stdin, process.stdout, {
+        ...(mcpArgs.includes('--allow-file-urls') ? { allowFileUrls: true } : {}),
+        ...(parsedHosts.length > 0 ? { allowedHosts: parsedHosts } : {}),
+      });
+    }
   } else {
     void runCliAsync(argv).then(
       (result) => {

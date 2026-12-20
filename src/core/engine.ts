@@ -2,6 +2,7 @@ import type {
   ClsIssue,
   ClsRectSnapshot,
   ClsSourceInfo,
+  ContrastIssue,
   LayoutReport,
   LayoutScanOptions,
   OverflowIssue,
@@ -10,6 +11,7 @@ import type {
   StackingDiagnosis,
   StackingIssue,
   StickyIssue,
+  TouchTargetIssue,
 } from '../types';
 
 export interface StackingTrigger {
@@ -23,6 +25,9 @@ export interface PageAuditInput {
   minZIndexThreshold: number;
   maxDepth: number;
   waitForClsMs: number;
+  checkTouchTargets?: boolean;
+  checkContrast?: boolean;
+  minTouchTargetPx?: number;
 }
 
 export interface DetailedStackingDiagnosis {
@@ -66,6 +71,25 @@ export interface RawLayoutShiftEntry extends PerformanceEntry {
 export function createLayoutEngine() {
   const DEFAULT_MAX_DEPTH = 200;
   const COMPETITOR_SEARCH_BUDGET = 4000;
+  const WCAG_AA_TOUCH_TARGET_PX = 24;
+  const DEFAULT_MOBILE_TOUCH_TARGET_PX = 44;
+  const MOBILE_TABLET_MAX_WIDTH = 1024;
+  const MAX_CROWDING_INTERACTIVE_COUNT = 2000;
+  const INTERACTIVE_SELECTOR =
+    'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])';
+  const FORM_CONTROL_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA']);
+  const SKIP_CONTRAST_TAGS = new Set(['OPTION', 'OPTGROUP', 'INPUT', 'SELECT', 'TEXTAREA', 'IMG', 'VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'HR', 'BR']);
+
+  // Compact CSS Color 4 named color table (lowercase name -> 6-digit hex).
+  const NAMED_COLORS: Record<string, string> = Object.create(null);
+  const NAMED_COLOR_PAIRS =
+    'aliceblue:f0f8ff|antiquewhite:faebd7|aqua:00ffff|aquamarine:7fffd4|azure:f0ffff|beige:f5f5dc|bisque:ffe4c4|black:000000|blanchedalmond:ffebcd|blue:0000ff|blueviolet:8a2be2|brown:a52a2a|burlywood:deb887|cadetblue:5f9ea0|chartreuse:7fff00|chocolate:d2691e|coral:ff7f50|cornflowerblue:6495ed|cornsilk:fff8dc|crimson:dc143c|cyan:00ffff|darkblue:00008b|darkcyan:008b8b|darkgoldenrod:b8860b|darkgray:a9a9a9|darkgreen:006400|darkgrey:a9a9a9|darkkhaki:bdb76b|darkmagenta:8b008b|darkolivegreen:556b2f|darkorange:ff8c00|darkorchid:9932cc|darkred:8b0000|darksalmon:e9967a|darkseagreen:8fbc8f|darkslateblue:483d8b|darkslategray:2f4f4f|darkslategrey:2f4f4f|darkturquoise:00ced1|darkviolet:9400d3|deeppink:ff1493|deepskyblue:00bfff|dimgray:696969|dimgrey:696969|dodgerblue:1e90ff|firebrick:b22222|floralwhite:fffaf0|forestgreen:228b22|fuchsia:ff00ff|gainsboro:dcdcdc|ghostwhite:f8f8ff|gold:ffd700|goldenrod:daa520|gray:808080|green:008000|greenyellow:adff2f|grey:808080|honeydew:f0fff0|hotpink:ff69b4|indianred:cd5c5c|indigo:4b0082|ivory:fffff0|khaki:f0e68c|lavender:e6e6fa|lavenderblush:fff0f5|lawngreen:7cfc00|lemonchiffon:fffacd|lightblue:add8e6|lightcoral:f08080|lightcyan:e0ffff|lightgoldenrodyellow:fafad2|lightgray:d3d3d3|lightgreen:90ee90|lightgrey:d3d3d3|lightpink:ffb6c1|lightsalmon:ffa07a|lightseagreen:20b2aa|lightskyblue:87cefa|lightslategray:778899|lightslategrey:778899|lightsteelblue:b0c4de|lightyellow:ffffe0|lime:00ff00|limegreen:32cd32|linen:faf0e6|magenta:ff00ff|maroon:800000|mediumaquamarine:66cdaa|mediumblue:0000cd|mediumorchid:ba55d3|mediumpurple:9370db|mediumseagreen:3cb371|mediumslateblue:7b68ee|mediumspringgreen:00fa9a|mediumturquoise:48d1cc|mediumvioletred:c71585|midnightblue:191970|mintcream:f5fffa|mistyrose:ffe4e1|moccasin:ffe4b5|navajowhite:ffdead|navy:000080|oldlace:fdf5e6|olive:808000|olivedrab:6b8e23|orange:ffa500|orangered:ff4500|orchid:da70d6|palegoldenrod:eee8aa|palegreen:98fb98|paleturquoise:afeeee|palevioletred:db7093|papayawhip:ffefd5|peachpuff:ffdab9|peru:cd853f|pink:ffc0cb|plum:dda0dd|powderblue:b0e0e6|purple:800080|rebeccapurple:663399|red:ff0000|rosybrown:bc8f8f|royalblue:4169e1|saddlebrown:8b4513|salmon:fa8072|sandybrown:f4a460|seagreen:2e8b57|seashell:fff5ee|sienna:a0522d|silver:c0c0c0|skyblue:87ceeb|slateblue:6a5acd|slategray:708090|slategrey:708090|snow:fffafa|springgreen:00ff7f|steelblue:4682b4|tan:d2b48c|teal:008080|thistle:d8bfd8|tomato:ff6347|turquoise:40e0d0|violet:ee82ee|wheat:f5deb3|white:ffffff|whitesmoke:f5f5f5|yellow:ffff00|yellowgreen:9acd32';
+  for (const entry of NAMED_COLOR_PAIRS.split('|')) {
+    const sep = entry.indexOf(':');
+    if (sep !== -1) {
+      NAMED_COLORS[entry.slice(0, sep)] = entry.slice(sep + 1);
+    }
+  }
 
   const IGNORED_TAGS = new Set([
     'SCRIPT',
@@ -194,7 +218,9 @@ export function createLayoutEngine() {
       }
       const rootNode: Node | null =
         typeof node.getRootNode === 'function' ? node.getRootNode() : null;
-      node = getShadowHost(rootNode);
+      const host = getShadowHost(rootNode);
+      if (!host || host === node) break;
+      node = host;
       hops++;
     }
     return false;
@@ -388,12 +414,18 @@ export function createLayoutEngine() {
         }
       }
 
-      const locMatch = target.match(/^(.*?):(\d+):(\d+)$/);
-      if (!locMatch) continue;
+      if (target.length > 2048) continue;
+      const lastColon = target.lastIndexOf(':');
+      if (lastColon <= 0) continue;
+      const secondLastColon = target.lastIndexOf(':', lastColon - 1);
+      if (secondLastColon <= 0) continue;
+      const colStr = target.slice(lastColon + 1);
+      const lineStr = target.slice(secondLastColon + 1, lastColon);
+      if (!/^\d+$/.test(lineStr) || !/^\d+$/.test(colStr)) continue;
 
-      const rawFile = locMatch[1] ?? '';
-      const lineNumber = Number.parseInt(locMatch[2] ?? '', 10);
-      const columnNumber = Number.parseInt(locMatch[3] ?? '', 10);
+      const rawFile = target.slice(0, secondLastColon);
+      const lineNumber = Number.parseInt(lineStr, 10);
+      const columnNumber = Number.parseInt(colStr, 10);
       if (!rawFile || Number.isNaN(lineNumber) || Number.isNaN(columnNumber)) {
         continue;
       }
@@ -708,7 +740,9 @@ export function createLayoutEngine() {
 
     const opacityRaw = readStyleProperty(style, 'opacity');
     if (opacityRaw !== '') {
-      const opacity = Number.parseFloat(opacityRaw);
+      const opacity = opacityRaw.endsWith('%')
+        ? Number.parseFloat(opacityRaw) / 100
+        : Number.parseFloat(opacityRaw);
       if (!Number.isNaN(opacity) && opacity < 1) {
         return {
           reason: `opacity: ${opacityRaw} (< 1) creates a stacking context`,
@@ -937,10 +971,20 @@ export function createLayoutEngine() {
     outerEl: Element | null,
     ctx: ScanContext,
   ): Element | null | 'unknown' => {
+    const getEffectiveZIndex = (el: Element, style: CSSStyleDeclaration | null): number => {
+      if (!style) return 0;
+      const numeric = parseNumericZIndex(readStyleProperty(style, 'z-index'));
+      if (numeric === null) return 0;
+      const position = readStyleProperty(style, 'position');
+      if (position && position !== 'static') return numeric;
+      const parent = getComposedParent(el);
+      const parentStyle = parent ? ctx.getStyle(parent) : null;
+      const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
+      return FLEX_OR_GRID_DISPLAYS.has(parentDisplay) ? numeric : 0;
+    };
+
     const trapStyle = ctx.getStyle(trapEl);
-    const trapZ = trapStyle
-      ? (parseNumericZIndex(readStyleProperty(trapStyle, 'z-index')) ?? 0)
-      : 0;
+    const trapZ = getEffectiveZIndex(trapEl, trapStyle);
     const targetRect = ctx.getRect(targetEl);
     const searchRoot = outerEl ?? document.documentElement;
     if (!searchRoot) return 'unknown';
@@ -985,10 +1029,13 @@ export function createLayoutEngine() {
       const isPositioned = position !== '' && position !== 'static';
 
       if (!isAncestorOfTrap && (trigger || isPositioned) && isVisibleElement(cand, style, ctx)) {
-        const candZ = parseNumericZIndex(readStyleProperty(style, 'z-index')) ?? 0;
-        const isLaterInTree =
-          typeof trapEl.compareDocumentPosition === 'function' &&
-          (trapEl.compareDocumentPosition(cand) & 4) !== 0;
+        const candZ = getEffectiveZIndex(cand, style);
+        const docPos =
+          typeof trapEl.compareDocumentPosition === 'function'
+            ? trapEl.compareDocumentPosition(cand)
+            : 0;
+        // Bit 1 = DOCUMENT_POSITION_DISCONNECTED (e.g. across shadow trees); only trust bit 4 (FOLLOWING) when connected.
+        const isLaterInTree = (docPos & 1) === 0 && (docPos & 4) !== 0;
         const paintsAbove = candZ > trapZ || (candZ === trapZ && isLaterInTree);
         if (paintsAbove && rectsOverlap(ctx.getRect(cand), targetRect)) {
           return cand;
@@ -1331,13 +1378,32 @@ export function createLayoutEngine() {
     return issues;
   };
 
+  const isFixedCaptorAncestor = (style: CSSStyleDeclaration): boolean => {
+    for (const rule of NON_NONE_STACKING_PROPS) {
+      if (!FIXED_CAPTOR_PROPS.has(rule.displayProp)) continue;
+      for (const prop of rule.props) {
+        const value = readStyleProperty(style, prop);
+        if (value && value !== 'none') return true;
+      }
+    }
+    const contain = readStyleProperty(style, 'contain');
+    if (contain && CONTAIN_STACKING_RE.test(contain)) return true;
+    const willChange = readStyleProperty(style, 'will-change');
+    if (willChange && willChange !== 'auto' && WILL_CHANGE_STACKING_RE.test(willChange)) {
+      return true;
+    }
+    return false;
+  };
+
   const isClippedByAncestor = (
     el: Element,
+    elIsFixed: boolean,
     viewportWidth: number,
     tolerance: number,
     ctx: ScanContext,
   ): boolean => {
     let ancestor: Element | null = getComposedParent(el);
+    let fixedContainingBlockFound = false;
 
     while (ancestor) {
       const style = ctx.getStyle(ancestor);
@@ -1349,7 +1415,11 @@ export function createLayoutEngine() {
           }
           break;
         }
-        if (HORIZONTAL_CLIP_VALUES.has(overflowX)) {
+        if (elIsFixed && !fixedContainingBlockFound && isFixedCaptorAncestor(style)) {
+          fixedContainingBlockFound = true;
+        }
+        const canClipElement = !elIsFixed || fixedContainingBlockFound;
+        if (canClipElement && HORIZONTAL_CLIP_VALUES.has(overflowX)) {
           const ancRect = ctx.getRect(ancestor);
           if (ancRect) {
             const scrollX = window.scrollX || window.pageXOffset || 0;
@@ -1396,7 +1466,7 @@ export function createLayoutEngine() {
     const exceedsLeft = leftOverflow > tolerance;
 
     if (!exceedsRight && !exceedsLeft) return null;
-    if (isClippedByAncestor(el, viewportWidth, tolerance, ctx)) return null;
+    if (isClippedByAncestor(el, position === 'fixed', viewportWidth, tolerance, ctx)) return null;
 
     const overflowPx = Math.round(Math.max(rightOverflow, leftOverflow));
 
@@ -1455,7 +1525,13 @@ export function createLayoutEngine() {
     let sessionLastTime = 0;
 
     for (const entry of sorted) {
-      if (entry.value <= 0) continue;
+      if (
+        !Number.isFinite(entry.value) ||
+        entry.value <= 0 ||
+        !Number.isFinite(entry.startTime)
+      ) {
+        continue;
+      }
       if (
         sessionValue > 0 &&
         entry.startTime - sessionLastTime < 1000 &&
@@ -1548,6 +1624,526 @@ export function createLayoutEngine() {
     };
   };
 
+  // --- Touch target size detector (WCAG 2.2 SC 2.5.8) ---
+
+  const resolveMinTouchTargetPx = (
+    viewportWidth: number,
+    explicit?: number,
+  ): number => {
+    if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+      return explicit;
+    }
+    return viewportWidth > MOBILE_TABLET_MAX_WIDTH
+      ? WCAG_AA_TOUCH_TARGET_PX
+      : DEFAULT_MOBILE_TOUCH_TARGET_PX;
+  };
+
+  const isDisabledControl = (el: Element): boolean => {
+    if (FORM_CONTROL_TAGS.has(el.tagName.toUpperCase()) && el.hasAttribute('disabled')) {
+      return true;
+    }
+    return el.getAttribute('aria-disabled') === 'true';
+  };
+
+  const isAriaHidden = (el: Element): boolean => {
+    let node: Element | null = el;
+    let hops = 0;
+    while (node && hops < 32) {
+      if (node.getAttribute('aria-hidden') === 'true') return true;
+      node = getComposedParent(node);
+      hops++;
+    }
+    return false;
+  };
+
+  const isInteractiveCandidate = (el: Element): boolean => {
+    if (typeof el.matches !== 'function') return false;
+    if (isDisabledControl(el) || isAriaHidden(el)) return false;
+    const tag = el.tagName.toUpperCase();
+    if (tag === 'INPUT' && (el.getAttribute('type') ?? '').toLowerCase() === 'hidden') {
+      return false;
+    }
+    try {
+      return el.matches(INTERACTIVE_SELECTOR);
+    } catch {
+      return false;
+    }
+  };
+
+  const areNestedElements = (a: Element, b: Element): boolean => {
+    if (a === b) return true;
+    let cursor: Element | null = getComposedParent(a);
+    let hops = 0;
+    while (cursor && hops < 64) {
+      if (cursor === b) return true;
+      cursor = getComposedParent(cursor);
+      hops++;
+    }
+    cursor = getComposedParent(b);
+    hops = 0;
+    while (cursor && hops < 64) {
+      if (cursor === a) return true;
+      cursor = getComposedParent(cursor);
+      hops++;
+    }
+    return false;
+  };
+
+  const round1 = (value: number): number => Math.round(value * 10) / 10;
+
+  interface InteractiveCandidate {
+    el: Element;
+    rect: DOMRect;
+  }
+
+  const buildTouchTargetIssues = (
+    candidates: InteractiveCandidate[],
+    minRequired: number,
+    ctx: ScanContext,
+    includeRefs: boolean,
+  ): TouchTargetIssue[] => {
+    const issues: TouchTargetIssue[] = [];
+    const checkCrowding = candidates.length <= MAX_CROWDING_INTERACTIVE_COUNT;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const item = candidates[i];
+      if (!item) continue;
+      const { el, rect } = item;
+      const width = rect.width;
+      const height = rect.height;
+      if (width <= 0 || height <= 0) continue;
+      if (width >= minRequired && height >= minRequired) continue;
+
+      const isAaError = width < WCAG_AA_TOUCH_TARGET_PX || height < WCAG_AA_TOUCH_TARGET_PX;
+      const severity: TouchTargetIssue['severity'] = isAaError ? 'error' : 'warning';
+      const roundedW = round1(width);
+      const roundedH = round1(height);
+
+      let nearestNeighborSelector: string | undefined;
+      let nearestNeighborGapPx: number | undefined;
+      let crowded = false;
+
+      if (isAaError && checkCrowding) {
+        let minGap = Infinity;
+        let nearestEl: Element | null = null;
+        for (let j = 0; j < candidates.length; j++) {
+          if (i === j) continue;
+          const other = candidates[j];
+          if (!other) continue;
+          const b = other.rect;
+          const dx = Math.max(0, Math.max(rect.left - b.right, b.left - rect.right));
+          const dy = Math.max(0, Math.max(rect.top - b.bottom, b.top - rect.bottom));
+          const gap = Math.hypot(dx, dy);
+          if (gap >= minGap || gap >= WCAG_AA_TOUCH_TARGET_PX) continue;
+          if (areNestedElements(el, other.el)) continue;
+          minGap = gap;
+          nearestEl = other.el;
+        }
+        if (nearestEl && minGap < WCAG_AA_TOUCH_TARGET_PX) {
+          crowded = true;
+          nearestNeighborSelector = ctx.getSelector(nearestEl);
+          nearestNeighborGapPx = Math.round(minGap);
+        }
+      }
+
+      const selector = ctx.getSelector(el);
+      const reactSource = ctx.getReact(el);
+      const crowdingNote = crowded
+        ? ` and is crowded near ${nearestNeighborSelector} (${nearestNeighborGapPx}px gap < ${WCAG_AA_TOUCH_TARGET_PX}px)`
+        : '';
+      const message = `${selector} is ${roundedW}x${roundedH}px (below ${minRequired}x${minRequired}px${isAaError ? ', fails WCAG 2.2 AA 24px minimum' : ''})${crowdingNote}.`;
+      const suggestedFix = crowded
+        ? `Increase ${selector} hit area to at least ${minRequired}x${minRequired}px (min-width/min-height or padding) and add spacing from ${nearestNeighborSelector} (currently ${nearestNeighborGapPx}px gap).`
+        : `Increase ${selector} hit area to at least ${minRequired}x${minRequired}px (e.g. min-width: ${minRequired}px; min-height: ${minRequired}px; or padding).`;
+
+      const issue: TouchTargetIssue = {
+        type: 'touch-target',
+        selector,
+        width: roundedW,
+        height: roundedH,
+        minRequired,
+        severity,
+        ...(crowded
+          ? {
+              crowded: true,
+              nearestNeighborSelector,
+              nearestNeighborGapPx,
+            }
+          : {}),
+        ...(reactSource ? { reactSource } : {}),
+        message,
+        suggestedFix,
+      };
+      if (includeRefs) {
+        attachNonEnumerable(issue, 'elementRef', makeElementWeakRef(el));
+      }
+      issues.push(issue);
+    }
+
+    return issues;
+  };
+
+  // --- WCAG 2.1/2.2 color contrast detector (SC 1.4.3) ---
+
+  interface RgbaColor {
+    r: number;
+    g: number;
+    b: number;
+    a: number;
+  }
+
+  const clamp255 = (n: number): number => Math.max(0, Math.min(255, n));
+  const clamp01 = (n: number): number => Math.max(0, Math.min(1, n));
+
+  const parseAlphaToken = (raw: string): number | null => {
+    const token = raw.trim().toLowerCase();
+    if (!token) return null;
+    if (token === 'none') return 0;
+    if (token.endsWith('%')) {
+      const pct = Number.parseFloat(token.slice(0, -1));
+      return Number.isFinite(pct) ? clamp01(pct / 100) : null;
+    }
+    const num = Number.parseFloat(token);
+    return Number.isFinite(num) ? clamp01(num) : null;
+  };
+
+  const parseRgbChannel = (raw: string): number | null => {
+    const token = raw.trim().toLowerCase();
+    if (!token) return null;
+    if (token === 'none') return 0;
+    if (token.endsWith('%')) {
+      const pct = Number.parseFloat(token.slice(0, -1));
+      return Number.isFinite(pct) ? clamp255((pct / 100) * 255) : null;
+    }
+    const num = Number.parseFloat(token);
+    return Number.isFinite(num) ? clamp255(num) : null;
+  };
+
+  const parseHexColor = (hex: string): RgbaColor | null => {
+    const h = hex.toLowerCase();
+    if (h.length === 3 || h.length === 4) {
+      const r = Number.parseInt(h[0]! + h[0]!, 16);
+      const g = Number.parseInt(h[1]! + h[1]!, 16);
+      const b = Number.parseInt(h[2]! + h[2]!, 16);
+      const a = h.length === 4 ? Number.parseInt(h[3]! + h[3]!, 16) / 255 : 1;
+      if ([r, g, b, a].some((v) => Number.isNaN(v))) return null;
+      return { r, g, b, a };
+    }
+    if (h.length === 6 || h.length === 8) {
+      const r = Number.parseInt(h.slice(0, 2), 16);
+      const g = Number.parseInt(h.slice(2, 4), 16);
+      const b = Number.parseInt(h.slice(4, 6), 16);
+      const a = h.length === 8 ? Number.parseInt(h.slice(6, 8), 16) / 255 : 1;
+      if ([r, g, b, a].some((v) => Number.isNaN(v))) return null;
+      return { r, g, b, a };
+    }
+    return null;
+  };
+
+  const parseCssColor = (raw: string | null | undefined): RgbaColor | null => {
+    if (!raw) return null;
+    const value = raw.trim().toLowerCase();
+    if (!value) return null;
+    if (value === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+    if (value.startsWith('#')) return parseHexColor(value.slice(1));
+
+    const namedHex = NAMED_COLORS[value];
+    if (namedHex) return parseHexColor(namedHex);
+
+    if ((value.startsWith('rgb(') || value.startsWith('rgba(')) && value.endsWith(')')) {
+      const innerStart = value.indexOf('(') + 1;
+      const inner = value.slice(innerStart, -1).trim();
+      if (!inner) return null;
+
+      let rgbPart = inner;
+      let alphaPart: string | undefined;
+
+      const slashIdx = inner.indexOf('/');
+      if (slashIdx !== -1) {
+        rgbPart = inner.slice(0, slashIdx).trim();
+        alphaPart = inner.slice(slashIdx + 1).trim();
+      }
+
+      const tokens = rgbPart.includes(',')
+        ? rgbPart.split(',').map((t) => t.trim()).filter(Boolean)
+        : rgbPart.split(/\s+/).filter(Boolean);
+
+      if (tokens.length < 3 || tokens.length > 4) return null;
+      if (tokens.length === 4 && alphaPart !== undefined) return null;
+      if (tokens.length === 4) alphaPart = tokens[3];
+
+      const r = parseRgbChannel(tokens[0]!);
+      const g = parseRgbChannel(tokens[1]!);
+      const b = parseRgbChannel(tokens[2]!);
+      const a = alphaPart !== undefined ? parseAlphaToken(alphaPart) : 1;
+      if (r === null || g === null || b === null || a === null) return null;
+      return { r, g, b, a };
+    }
+
+    return null;
+  };
+
+  const compositeOver = (fg: RgbaColor, bg: RgbaColor): RgbaColor => {
+    const outA = fg.a + bg.a * (1 - fg.a);
+    if (outA <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+    return {
+      r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / outA,
+      g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / outA,
+      b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / outA,
+      a: outA,
+    };
+  };
+
+  const toHexByte = (n: number): string =>
+    Math.round(clamp255(n)).toString(16).padStart(2, '0');
+
+  const rgbToHex = (c: { r: number; g: number; b: number }): string =>
+    `#${toHexByte(c.r)}${toHexByte(c.g)}${toHexByte(c.b)}`;
+
+  const toLinearChannel = (channel: number): number => {
+    const s = clamp255(channel) / 255;
+    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+
+  const relativeLuminance = (c: { r: number; g: number; b: number }): number =>
+    0.2126 * toLinearChannel(c.r) +
+    0.7152 * toLinearChannel(c.g) +
+    0.0722 * toLinearChannel(c.b);
+
+  const contrastRatio = (
+    c1: { r: number; g: number; b: number },
+    c2: { r: number; g: number; b: number },
+  ): number => {
+    const l1 = relativeLuminance(c1);
+    const l2 = relativeLuminance(c2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
+  const mixRgb = (
+    from: { r: number; g: number; b: number },
+    to: { r: number; g: number; b: number },
+    t: number,
+  ): { r: number; g: number; b: number } => ({
+    r: Math.round(from.r + (to.r - from.r) * t),
+    g: Math.round(from.g + (to.g - from.g) * t),
+    b: Math.round(from.b + (to.b - from.b) * t),
+  });
+
+  const searchCompliantMix = (
+    fg: { r: number; g: number; b: number },
+    target: { r: number; g: number; b: number },
+    bg: { r: number; g: number; b: number },
+    requiredRatio: number,
+  ): { t: number; hex: string } | null => {
+    if (contrastRatio(target, bg) < requiredRatio) return null;
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) / 2;
+      const mixed = mixRgb(fg, target, mid);
+      if (contrastRatio(mixed, bg) >= requiredRatio) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    let candidate = mixRgb(fg, target, hi);
+    // Guarantee quantized integer RGB satisfies requiredRatio even across rounding boundaries.
+    if (contrastRatio(candidate, bg) < requiredRatio) {
+      candidate = target;
+    }
+    return { t: hi, hex: rgbToHex(candidate) };
+  };
+
+  const suggestCompliantColor = (
+    fg: { r: number; g: number; b: number },
+    bg: { r: number; g: number; b: number },
+    requiredRatio: number,
+  ): string => {
+    const black = { r: 0, g: 0, b: 0 };
+    const white = { r: 255, g: 255, b: 255 };
+    const dark = searchCompliantMix(fg, black, bg, requiredRatio);
+    const light = searchCompliantMix(fg, white, bg, requiredRatio);
+    if (dark && light) {
+      if (Math.abs(dark.t - light.t) < 0.001) {
+        return relativeLuminance(bg) > 0.5 ? dark.hex : light.hex;
+      }
+      return dark.t <= light.t ? dark.hex : light.hex;
+    }
+    if (dark) return dark.hex;
+    if (light) return light.hex;
+    return contrastRatio(black, bg) >= contrastRatio(white, bg) ? '#000000' : '#ffffff';
+  };
+
+  const parseFontSizePx = (raw: string): number => {
+    if (!raw) return 16;
+    const value = raw.trim().toLowerCase();
+    const num = Number.parseFloat(value);
+    if (!Number.isFinite(num) || num <= 0) return 16;
+    if (value.endsWith('pt')) return num * (96 / 72);
+    return num;
+  };
+
+  const isBoldFontWeight = (raw: string): boolean => {
+    const value = raw.trim().toLowerCase();
+    if (value === 'bold' || value === 'bolder') return true;
+    const num = Number.parseInt(value, 10);
+    return Number.isFinite(num) && num >= 700;
+  };
+
+  const getDirectTextSample = (el: Element): string | null => {
+    let text = '';
+    for (let node = el.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === 3 && node.textContent) {
+        const trimmed = node.textContent.trim();
+        if (trimmed) {
+          text = text ? `${text} ${trimmed}` : trimmed;
+          if (text.length >= 60) break;
+        }
+      }
+    }
+    if (!text) return null;
+    return text.length > 60 ? `${text.slice(0, 57)}...` : text;
+  };
+
+  const resolveOpacityMultiplier = (el: Element, ctx: ScanContext): number => {
+    let opacity = 1;
+    let cursor: Element | null = el;
+    let hops = 0;
+    while (cursor && hops < 64) {
+      const style = ctx.getStyle(cursor);
+      if (style) {
+        const raw = readStyleProperty(style, 'opacity');
+        if (raw) {
+          const parsed = raw.endsWith('%')
+            ? Number.parseFloat(raw) / 100
+            : Number.parseFloat(raw);
+          if (Number.isFinite(parsed)) {
+            opacity *= clamp01(parsed);
+            if (opacity <= 0) return 0;
+          }
+        }
+      }
+      cursor = getComposedParent(cursor);
+      hops++;
+    }
+    return opacity;
+  };
+
+  const inspectContrastForElement = (
+    el: Element,
+    style: CSSStyleDeclaration,
+    ctx: ScanContext,
+    includeRefs: boolean,
+  ): ContrastIssue | null => {
+    if (el.namespaceURI === 'http://www.w3.org/2000/svg') return null;
+    if (SKIP_CONTRAST_TAGS.has(el.tagName.toUpperCase())) return null;
+    if (isDisabledControl(el) || isAriaHidden(el)) return null;
+
+    const textSample = getDirectTextSample(el);
+    if (!textSample) return null;
+
+    const rect = ctx.getRect(el);
+    if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
+
+    const effectiveOpacity = resolveOpacityMultiplier(el, ctx);
+    if (effectiveOpacity <= 0) return null;
+
+    const fgRaw = parseCssColor(readStyleProperty(style, 'color'));
+    if (!fgRaw) return null;
+
+    // Collect ancestor background-color layers from target up to documentElement until opaque.
+    const bgLayers: RgbaColor[] = [];
+    let hasOpaqueLayer = false;
+    let cursor: Element | null = el;
+    let hops = 0;
+    while (cursor && hops < 64) {
+      const ancStyle = ctx.getStyle(cursor);
+      if (ancStyle) {
+        const bgImage = readStyleProperty(ancStyle, 'background-image');
+        const bgColor = parseCssColor(readStyleProperty(ancStyle, 'background-color'));
+        // Skip elements over non-solid gradients/images because final pixel color cannot be derived from CSS colors alone.
+        if (bgImage && bgImage !== 'none' && (!bgColor || bgColor.a < 1)) {
+          return null;
+        }
+        if (bgColor && bgColor.a > 0) {
+          bgLayers.push(bgColor);
+          if (bgColor.a >= 1) {
+            hasOpaqueLayer = true;
+            break;
+          }
+        }
+      }
+      if (cursor === document.documentElement) break;
+      cursor = getComposedParent(cursor);
+      hops++;
+    }
+
+    // Default canvas fallback is opaque white (#ffffff).
+    let compositedBg: RgbaColor = hasOpaqueLayer
+      ? { r: 0, g: 0, b: 0, a: 0 }
+      : { r: 255, g: 255, b: 255, a: 1 };
+
+    for (let i = bgLayers.length - 1; i >= 0; i--) {
+      const layer = bgLayers[i]!;
+      compositedBg = compositedBg.a > 0 ? compositeOver(layer, compositedBg) : layer;
+    }
+    const bgOpaque = {
+      r: Math.round(compositedBg.r),
+      g: Math.round(compositedBg.g),
+      b: Math.round(compositedBg.b),
+    };
+
+    const fgAdjusted: RgbaColor = {
+      r: fgRaw.r,
+      g: fgRaw.g,
+      b: fgRaw.b,
+      a: clamp01(fgRaw.a * effectiveOpacity),
+    };
+    const fgComposited = compositeOver(fgAdjusted, { ...bgOpaque, a: 1 });
+    const fgOpaque = {
+      r: Math.round(fgComposited.r),
+      g: Math.round(fgComposited.g),
+      b: Math.round(fgComposited.b),
+    };
+
+    const fontSizePx = round1(parseFontSizePx(readStyleProperty(style, 'font-size')));
+    const isLargeText =
+      fontSizePx >= 24 ||
+      (fontSizePx >= 18.66 && isBoldFontWeight(readStyleProperty(style, 'font-weight')));
+    const requiredRatio = isLargeText ? 3 : 4.5;
+
+    const rawRatio = contrastRatio(fgOpaque, bgOpaque);
+    if (rawRatio >= requiredRatio) return null;
+
+    const flooredRatio = Math.floor(rawRatio * 100) / 100;
+    const foregroundColor = rgbToHex(fgOpaque);
+    const backgroundColor = rgbToHex(bgOpaque);
+    const suggestedColor = suggestCompliantColor(fgOpaque, bgOpaque, requiredRatio);
+    const selector = ctx.getSelector(el);
+    const reactSource = ctx.getReact(el);
+
+    const issue: ContrastIssue = {
+      type: 'contrast',
+      selector,
+      foregroundColor,
+      backgroundColor,
+      contrastRatio: flooredRatio,
+      requiredRatio,
+      fontSizePx,
+      isLargeText,
+      suggestedColor,
+      textSample,
+      ...(reactSource ? { reactSource } : {}),
+      message: `${selector} text contrast is ${flooredRatio.toFixed(2)}:1 (${foregroundColor} on ${backgroundColor}), below WCAG AA ${requiredRatio}:1${isLargeText ? ' (large text)' : ''}.`,
+      suggestedFix: `Change color on ${selector} from ${foregroundColor} to ${suggestedColor} (meets >= ${requiredRatio}:1 on ${backgroundColor}).`,
+    };
+    if (includeRefs) {
+      attachNonEnumerable(issue, 'elementRef', makeElementWeakRef(el));
+    }
+    return issue;
+  };
+
   const scanLayoutSync = (
     options: LayoutScanOptions = {},
     clsHistory: ClsIssue[] = [],
@@ -1563,6 +2159,8 @@ export function createLayoutEngine() {
         overflow: [],
         sticky: [],
         stacking: [],
+        touchTargets: [],
+        contrast: [],
         totalIssues: 0,
       };
     }
@@ -1571,11 +2169,17 @@ export function createLayoutEngine() {
     const overflowTolerance = options.overflowTolerance ?? 1;
     const minZIndexThreshold = options.minZIndexThreshold ?? 50;
     const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
+    const checkTouchTargets = options.checkTouchTargets !== false;
+    const checkContrast = options.checkContrast !== false;
 
     const viewportWidth =
       document.documentElement?.clientWidth || window.innerWidth || 0;
     const viewportHeight =
       document.documentElement?.clientHeight || window.innerHeight || 0;
+    const minTouchTargetPx = resolveMinTouchTargetPx(
+      viewportWidth,
+      options.minTouchTargetPx,
+    );
 
     const ctx = createScanContext();
     const flaggedOverflows = new WeakMap<Element, number>();
@@ -1583,6 +2187,8 @@ export function createLayoutEngine() {
     const overflow: OverflowIssue[] = [];
     const sticky: StickyIssue[] = [];
     const stacking: StackingIssue[] = [];
+    const interactiveCandidates: InteractiveCandidate[] = [];
+    const contrast: ContrastIssue[] = [];
 
     walkElements(root, maxDepth, (el) => {
       if (el === document.documentElement || el === document.body) return;
@@ -1612,7 +2218,23 @@ export function createLayoutEngine() {
         includeRefs,
       );
       if (stackingIssue) stacking.push(stackingIssue);
+
+      if (checkTouchTargets && isInteractiveCandidate(el)) {
+        const rect = ctx.getRect(el);
+        if (rect && rect.width > 0 && rect.height > 0) {
+          interactiveCandidates.push({ el, rect });
+        }
+      }
+
+      if (checkContrast) {
+        const contrastIssue = inspectContrastForElement(el, style, ctx, includeRefs);
+        if (contrastIssue) contrast.push(contrastIssue);
+      }
     });
+
+    const touchTargets = checkTouchTargets
+      ? buildTouchTargetIssues(interactiveCandidates, minTouchTargetPx, ctx, includeRefs)
+      : [];
 
     const clsTotal = computeClsScore(clsHistory);
 
@@ -1625,8 +2247,15 @@ export function createLayoutEngine() {
       overflow,
       sticky,
       stacking,
+      touchTargets,
+      contrast,
       totalIssues:
-        overflow.length + sticky.length + stacking.length + clsHistory.length,
+        overflow.length +
+        sticky.length +
+        stacking.length +
+        clsHistory.length +
+        touchTargets.length +
+        contrast.length,
     };
   };
 
@@ -1703,6 +2332,53 @@ export function createLayoutEngine() {
     return issues;
   };
 
+  const findSmallTouchTargets = (
+    root: Element | Document = document,
+    minTouchTargetPx?: number,
+    maxDepth = DEFAULT_MAX_DEPTH,
+  ): TouchTargetIssue[] => {
+    if (!isBrowser()) return [];
+
+    const viewportWidth =
+      document.documentElement?.clientWidth || window.innerWidth || 0;
+    const minRequired = resolveMinTouchTargetPx(viewportWidth, minTouchTargetPx);
+    const ctx = createScanContext();
+    const candidates: InteractiveCandidate[] = [];
+
+    walkElements(root, maxDepth, (el) => {
+      if (el === document.documentElement || el === document.body) return;
+      const style = ctx.getStyle(el);
+      if (!style || !isVisibleElement(el, style, ctx)) return;
+      if (!isInteractiveCandidate(el)) return;
+      const rect = ctx.getRect(el);
+      if (rect && rect.width > 0 && rect.height > 0) {
+        candidates.push({ el, rect });
+      }
+    });
+
+    return buildTouchTargetIssues(candidates, minRequired, ctx, true);
+  };
+
+  const findLowContrastElements = (
+    root: Element | Document = document,
+    maxDepth = DEFAULT_MAX_DEPTH,
+  ): ContrastIssue[] => {
+    if (!isBrowser()) return [];
+
+    const ctx = createScanContext();
+    const issues: ContrastIssue[] = [];
+
+    walkElements(root, maxDepth, (el) => {
+      if (el === document.documentElement || el === document.body) return;
+      const style = ctx.getStyle(el);
+      if (!style || !isVisibleElement(el, style, ctx)) return;
+      const issue = inspectContrastForElement(el, style, ctx, true);
+      if (issue) issues.push(issue);
+    });
+
+    return issues;
+  };
+
   const nextFrame = (): Promise<void> =>
     new Promise((resolve) => {
       if (typeof requestAnimationFrame === 'function') {
@@ -1765,8 +2441,14 @@ export function createLayoutEngine() {
     }
 
     try {
-      if (input.waitForClsMs > 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, input.waitForClsMs));
+      const waitMs =
+        typeof input.waitForClsMs === 'number' &&
+        Number.isFinite(input.waitForClsMs) &&
+        input.waitForClsMs > 0
+          ? input.waitForClsMs
+          : 0;
+      if (waitMs > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
       }
       await nextFrame();
       await nextFrame();
@@ -1818,6 +2500,9 @@ export function createLayoutEngine() {
         overflowTolerance: input.overflowTolerance,
         minZIndexThreshold: input.minZIndexThreshold,
         maxDepth: input.maxDepth,
+        checkTouchTargets: input.checkTouchTargets,
+        checkContrast: input.checkContrast,
+        minTouchTargetPx: input.minTouchTargetPx,
       },
       clsIssues,
       false,
@@ -1841,6 +2526,8 @@ export function createLayoutEngine() {
     findTrappedZIndexElements,
     findBrokenSticky,
     findOverflowElements,
+    findSmallTouchTargets,
+    findLowContrastElements,
     computeClsScore,
     formatClsEntry,
     createScanContext,

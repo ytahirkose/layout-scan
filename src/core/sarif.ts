@@ -1,18 +1,22 @@
 import { LAYOUT_SCAN_VERSION } from './version';
 import type {
   ClsIssue,
+  ContrastIssue,
   LayoutReport,
   OverflowIssue,
   ReactSourceInfo,
   StackingIssue,
   StickyIssue,
+  TouchTargetIssue,
 } from '../types';
 
 export type SarifRuleId =
   | 'layout-scan/overflow'
   | 'layout-scan/broken-sticky'
   | 'layout-scan/trapped-z-index'
-  | 'layout-scan/cls';
+  | 'layout-scan/cls'
+  | 'layout-scan/touch-target'
+  | 'layout-scan/contrast';
 
 export type SarifLevel = 'error' | 'warning' | 'note';
 
@@ -155,6 +159,30 @@ const SARIF_RULES: SarifRule[] = [
     helpUri: TOOL_INFO_URI,
     defaultConfiguration: { level: 'warning' },
   },
+  {
+    id: 'layout-scan/touch-target',
+    name: 'UndersizedTouchTarget',
+    shortDescription: {
+      text: 'Interactive element touch target is below the minimum recommended size.',
+    },
+    fullDescription: {
+      text: 'An interactive control is smaller than the minimum touch target size (WCAG 2.2 SC 2.5.8 requires 24px minimum; mobile/tablet default recommends 44px).',
+    },
+    helpUri: TOOL_INFO_URI,
+    defaultConfiguration: { level: 'warning' },
+  },
+  {
+    id: 'layout-scan/contrast',
+    name: 'LowColorContrast',
+    shortDescription: {
+      text: 'Text color contrast fails WCAG 2.1/2.2 AA minimum ratio.',
+    },
+    fullDescription: {
+      text: 'Text foreground color composited against its ancestor background colors does not meet WCAG AA 4.5:1 (normal text) or 3:1 (large text).',
+    },
+    helpUri: TOOL_INFO_URI,
+    defaultConfiguration: { level: 'warning' },
+  },
 ];
 
 const SRCROOT = '%SRCROOT%';
@@ -233,7 +261,12 @@ export function normalizeSourceArtifact(rawFileName: string, srcRoot?: string): 
       const lowerValue = /^[a-zA-Z]:\//.test(value) ? value.toLowerCase() : value;
       const lowerRoot = /^[a-zA-Z]:\//.test(root) ? root.toLowerCase() : root;
       if (lowerValue.startsWith(`${lowerRoot}/`)) {
-        return { uri: encodeUriPath(value.slice(root.length + 1)), uriBaseId: SRCROOT };
+        const rel = value.slice(root.length + 1);
+        const relSegments = rel.split('/');
+        const hasTraversal = relSegments.includes('..');
+        if (!hasTraversal) {
+          return { uri: encodeUriPath(rel), uriBaseId: SRCROOT };
+        }
       }
     }
     const absolute = value.startsWith('/') ? value : `/${value}`;
@@ -243,6 +276,9 @@ export function normalizeSourceArtifact(rawFileName: string, srcRoot?: string): 
   const relative = stripLeadingDotSlash(value);
   if (!relative) {
     return { uri: rawFileName };
+  }
+  if (relative.split('/').includes('..')) {
+    return { uri: encodeUriPath(relative) };
   }
   return { uri: encodeUriPath(relative), uriBaseId: SRCROOT };
 }
@@ -514,6 +550,83 @@ function mapClsResult(
   };
 }
 
+function mapTouchTargetResult(
+  report: LayoutReport,
+  issue: TouchTargetIssue,
+  options: FormatSarifOptions = {},
+): SarifResult {
+  return {
+    ruleId: 'layout-scan/touch-target',
+    level: issue.severity === 'error' ? 'error' : 'warning',
+    message: {
+      text: `${issue.message} Suggested fix: ${issue.suggestedFix}`,
+    },
+    locations: [buildLocation(locationContext(report, issue.selector, options), issue.reactSource)],
+    partialFingerprints: fingerprintFor(report, [
+      'touch-target',
+      normalizeSelectorForFingerprint(issue.selector),
+      issue.severity,
+    ]),
+    properties: {
+      ...baseProperties(
+        report,
+        'touch-target',
+        issue.selector,
+        issue.suggestedFix,
+        issue.reactSource,
+      ),
+      width: issue.width,
+      height: issue.height,
+      minRequired: issue.minRequired,
+      severity: issue.severity,
+      ...(issue.crowded
+        ? {
+            crowded: true,
+            nearestNeighborSelector: issue.nearestNeighborSelector,
+            nearestNeighborGapPx: issue.nearestNeighborGapPx,
+          }
+        : {}),
+    },
+  };
+}
+
+function mapContrastResult(
+  report: LayoutReport,
+  issue: ContrastIssue,
+  options: FormatSarifOptions = {},
+): SarifResult {
+  return {
+    ruleId: 'layout-scan/contrast',
+    level: issue.contrastRatio < 3 ? 'error' : 'warning',
+    message: {
+      text: `${issue.message} Suggested fix: ${issue.suggestedFix}`,
+    },
+    locations: [buildLocation(locationContext(report, issue.selector, options), issue.reactSource)],
+    partialFingerprints: fingerprintFor(report, [
+      'contrast',
+      normalizeSelectorForFingerprint(issue.selector),
+      issue.foregroundColor,
+      issue.backgroundColor,
+    ]),
+    properties: {
+      ...baseProperties(
+        report,
+        'contrast',
+        issue.selector,
+        issue.suggestedFix,
+        issue.reactSource,
+      ),
+      foregroundColor: issue.foregroundColor,
+      backgroundColor: issue.backgroundColor,
+      contrastRatio: issue.contrastRatio,
+      requiredRatio: issue.requiredRatio,
+      fontSizePx: issue.fontSizePx,
+      isLargeText: issue.isLargeText,
+      suggestedColor: issue.suggestedColor,
+    },
+  };
+}
+
 const LEVEL_RANK: Record<SarifLevel, number> = { note: 0, warning: 1, error: 2 };
 
 function dedupeKey(result: SarifResult): string {
@@ -593,6 +706,12 @@ export function formatSarif(
     }
     for (const issue of report.cls) {
       rawResults.push(mapClsResult(report, issue, options));
+    }
+    for (const issue of report.touchTargets ?? []) {
+      rawResults.push(mapTouchTargetResult(report, issue, options));
+    }
+    for (const issue of report.contrast ?? []) {
+      rawResults.push(mapContrastResult(report, issue, options));
     }
   }
 

@@ -1,9 +1,10 @@
-# layout-scan (v1.3.0)
+# layout-scan (v1.4.0)
 
-> Zero-dependency CSS geometry & layout bug diagnostic library (`react-scan` for CSS bugs).
+> Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 
 - Live Demo: https://ytahirkose.github.io/layout-scan/
 - Full Guide: https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md
+- Security Policy: https://github.com/ytahirkose/layout-scan/blob/main/SECURITY.md
 
 ## Exports
 - `layout-scan`:
@@ -14,16 +15,27 @@
   - `findTrappedZIndexElements(root?, maxDepth?, minZIndexThreshold?) => StackingIssue[]`
   - `findBrokenSticky(root?, maxDepth?) => StickyIssue[]`
   - `findOverflowElements(root?, tolerance?, maxDepth?) => OverflowIssue[]`
+  - `findSmallTouchTargets(root?, minTouchTargetPx?, maxDepth?) => TouchTargetIssue[]`
+  - `findLowContrastElements(root?, maxDepth?) => ContrastIssue[]`
   - `observeLayoutShifts(onShift) => () => void`
   - `computeClsScore(entries) => number`
   - `extractReactSource(el) => ReactSourceInfo | undefined`
   - `formatForAgent(report) => string`
+  - `formatAgentSnapshot(report, options?) => string`
   - `formatGitHubPrComment(reports, options?) => string`
+  - `formatSarif(reports, options?) => SarifLog`
+  - `diffLayoutReports(baseline, current, options?) => LayoutReportDiff`
+  - `diffLayoutReportsByViewport(baselines, currents, options?) => LayoutReportSetDiff`
+  - `formatDiffForAgent(diff) => string`
+  - `isLayoutReportFailing(report, options?) => boolean`
+  - `countBlockingIssues(report, options?) => number`
 - `layout-scan/playwright`:
   - `auditPageLayout(page, options?) => Promise<LayoutReport>`
   - `expectNoLayoutBugs(page, options?) => Promise<LayoutReport>`
   - `captureAnnotatedScreenshot(page, report, outputPath?, options?) => Promise<Uint8Array | null>`
   - `formatGitHubPrComment(reports, options?) => string`
+  - `isLayoutReportFailing(report, options?) => boolean`
+  - `countBlockingIssues(report, options?) => number`
 
 ## Options & Defaults
 - `LayoutScanOptions`:
@@ -31,6 +43,9 @@
   - `overflowTolerance`: `number` (default `1`)
   - `minZIndexThreshold`: `number` (default `50`)
   - `maxDepth`: `number` (default `200`)
+  - `checkTouchTargets`: `boolean` (default `true`)
+  - `checkContrast`: `boolean` (default `true`)
+  - `minTouchTargetPx`: `number` (default `44` on viewports `<= 1024px`, `24` on desktop)
   - `overlay`: `boolean` (default `true`)
   - `trackCls`: `boolean` (default `true`)
   - `onReport`: `(report: LayoutReport) => void`
@@ -39,9 +54,12 @@
   - `overflowTolerance`: `number` (default `1`)
   - `minZIndexThreshold`: `number` (default `50`)
   - `maxDepth`: `number` (default `200`)
+  - `checkTouchTargets`: `boolean` (default `true`)
+  - `checkContrast`: `boolean` (default `true`)
+  - `minTouchTargetPx`: `number` (default `44` on viewports `<= 1024px`, `24` on desktop)
   - `maxCls`: `number` (default `0.1`)
   - `waitForClsMs`: `number` (default `0`)
-  - `failOn`: `{ overflow?: boolean; sticky?: boolean; stacking?: boolean; cls?: boolean }` (all default `true`)
+  - `failOn`: `{ overflow?: boolean; sticky?: boolean; stacking?: boolean; cls?: boolean; latentStacking?: boolean; touchTargets?: boolean; contrast?: boolean }` (`overflow`/`sticky`/`stacking`/`cls` default `true`; `latentStacking`/`touchTargets`/`contrast` default `false`)
 
 ## LayoutReport Shape
 - `url`: `string` (`'ssr'` outside browser)
@@ -51,27 +69,32 @@
 - `cls`: `ClsIssue[]` (`value`, `startTime`, `sources[{ selector, previousRect, currentRect, dx, dy, reactSource }]`)
 - `overflow`: `OverflowIssue[]` (`selector`, `overflowPx`, `direction`, `rect`, `viewportWidth`, `reactSource`)
 - `sticky`: `StickyIssue[]` (`selector`, `reason: 'ancestor-overflow'|'missing-inset'|'no-scroll-room'`, `blockingSelector`, `overflowProperty`, `overflowValue`)
-- `stacking`: `StackingIssue[]` (`severity: 'high'|'medium'`, `selector`, `zIndex`, `trappedBySelector`, `trappedByProperty`, `trappedByValue`, `stackingChain`)
+- `stacking`: `StackingIssue[]` (`severity: 'high'|'medium'|'low'`, `selector`, `zIndex`, `trappedBySelector`, `trappedByProperty`, `trappedByValue`, `competitorSelector`, `stackingChain`)
+- `touchTargets?`: `TouchTargetIssue[]` (`selector`, `width`, `height`, `minRequired`, `severity: 'error'|'warning'`, `crowded?`, `nearestNeighborSelector?`, `nearestNeighborGapPx?`, `reactSource`)
+- `contrast?`: `ContrastIssue[]` (`selector`, `foregroundColor`, `backgroundColor`, `contrastRatio`, `requiredRatio`, `fontSizePx`, `isLargeText`, `suggestedColor`, `reactSource`)
 - `totalIssues`: `number`
 
 ## CLI, MCP & Integrations
-- `npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]`
-- `npx layout-scan mcp` (zero-dep stdio JSON-RPC 2.0 server exposing `audit_url` & `get_ci_guard`)
+- `npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]`
+- `npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]` (zero-dep stdio JSON-RPC 2.0 server exposing `audit_url`, `get_layout_snapshot`, & `get_ci_guard`)
 - `claude mcp add layout-scan -- npx -y layout-scan mcp`
 - `npx layout-scan --snippet | --ci | --agent-prompt | --bookmarklet | --version | --help`
 - `registry/layout-scan-dev.json`: shadcn v4 `<LayoutScanDev />` component block (`devDependencies: ["layout-scan"]`)
 
-## Key Capabilities & HUD
-- Full W3C CSS stacking-context analyzer (15+ triggers: `transform`, `opacity < 1`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `isolation: isolate`, `mix-blend-mode`, `contain`, `will-change`, flex/grid child + `z-index`, positioned + `z-index`, `fixed`/`sticky`, `container-type`)
-- Top-Layer exemption (`:modal`, `:popover-open`), root wrapper `isolation: isolate` exemption (`#__next`, `#root`, `#app`, `[data-radix-portal]`, `[data-overlay-container]`), and always-flag `position: fixed` captured by `transform`/`filter`/etc. (`severity: 'high'`)
-- Broken `position: sticky` detector (`ancestor-overflow` for `hidden` & non-scrolling `auto`/`scroll`, `missing-inset`, axis-aware `no-scroll-room`); never flags `overflow: clip` or actively scrollable containers
-- Horizontal overflow radar (`window.scrollX`-aware, `<html>` `overflow-x: hidden|clip` clip check, ancestor/descendant deduplication, `CSS.escape` Tailwind selectors)
+## Key Capabilities
+- Full W3C CSS stacking-context analyzer (15+ triggers, Top-Layer `:modal`/`:popover-open` exemption, root `isolation: isolate` exemption, latent vs active competitor severity, always-flag captured `position: fixed`)
+- Broken `position: sticky` detector (`ancestor-overflow` for `hidden` & non-scrolling `auto`/`scroll`, `missing-inset`, axis-aware `no-scroll-room`; never flags `overflow: clip`)
+- Horizontal overflow radar (`window.scrollX`-aware, `<html>` `overflow-x: hidden|clip` clip check, `position: fixed` containing-block accuracy, descendant deduplication, `CSS.escape` Tailwind selectors)
+- Touch target size detector (WCAG 2.2 SC 2.5.8: `'error'` `< 24px` + neighbor crowding `< 24px` gap, `'warning'` `< minTouchTargetPx`)
+- WCAG 2.1/2.2 color contrast detector (zero-dep `rgb()`/`rgba()`/`rgb(r g b / a)`/hex/`transparent`/CSS named colors, ancestor alpha compositing over white canvas, gradient/image bailout, deterministic compliant `suggestedColor` hex fix)
+- Token-efficient `formatAgentSnapshot(report, { format: 'text' | 'json', maxPerCategory, includeRects })` and MCP tool `get_layout_snapshot`
+- SARIF 2.1.0 export (`layout-scan/overflow`, `layout-scan/broken-sticky`, `layout-scan/trapped-z-index`, `layout-scan/cls`, `layout-scan/touch-target`, `layout-scan/contrast`) with `%SRCROOT%` normalization and `partialFingerprints`
 - Real Chromium `PerformanceObserver({ type: 'layout-shift', buffered: true })` + React 19 `_debugStack` & React 18 `_debugSource` fiber attribution
-- Isolated Shadow DOM HUD (`data-layout-scan-ignore="true"`) with `Alt+Shift+L` minimize-to-pill, `WeakRef` scroll-synced highlights, SVG CLS vector arrows, Z-Index Inspect hover preview + `Escape` cancel + dual-highlight connector, and `execCommand('copy')` fallback
+- Isolated Shadow DOM HUD (`data-layout-scan-ignore="true"`) with `Alt+Shift+L`, `WeakRef` highlights, CLS SVG vectors, Z-Index Inspect hover preview + dual-highlight connector
 
 ## Negative Constraints (Never Do These)
 - NEVER guess `z-[99999]` or arbitrary `!important` z-index bumps inside a trapped stacking context; remove/move the trapping ancestor trigger or portal to `document.body`.
 - NEVER recommend `overflow-x: hidden` on `html`/`body` to mask mobile overflow; it breaks `position: sticky`. Fix the overflowing child (`min-width: 0`, `max-width: 100%`) or use `overflow: clip`.
 - NEVER flag `overflow: clip` as a `position: sticky` blocker; `overflow: clip` is the CSS-recommended sticky-safe clipping fix.
-- NEVER report native `:modal` / `:popover-open` top-layer elements or root `isolation: isolate` wrappers as trapped stacking contexts.
+- NEVER assume `touchTargets` / `contrast` fail CI by default; opt in via `--check-a11y` or `failOn: { touchTargets: true, contrast: true }`.
 - NEVER mutate `document` directly with un-ignored overlay elements; HUD roots must retain `data-layout-scan-ignore="true"`.

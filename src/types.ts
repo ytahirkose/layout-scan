@@ -217,6 +217,70 @@ export interface ClsIssue {
 }
 
 /**
+ * Detected undersized or crowded interactive touch target (WCAG 2.2 SC 2.5.8).
+ */
+export interface TouchTargetIssue {
+  type: 'touch-target';
+  /** Selector of the undersized interactive element. */
+  selector: string;
+  /** Rendered width in CSS pixels (rounded to 1 decimal). */
+  width: number;
+  /** Rendered height in CSS pixels (rounded to 1 decimal). */
+  height: number;
+  /** Minimum required target dimension in CSS pixels (`44` default on mobile/tablet `<= 1024px`, `24` on desktop). */
+  minRequired: number;
+  /** `'error'` when `< 24px` (WCAG 2.2 AA failure); `'warning'` when `>= 24px` and `< minRequired`. */
+  severity: 'error' | 'warning';
+  /** `true` when target is `< 24px` and its nearest non-nested interactive neighbor is `< 24px` away. */
+  crowded?: boolean;
+  /** Selector of the nearest interactive neighbor within `24px` (when crowded). */
+  nearestNeighborSelector?: string;
+  /** Edge-to-edge Euclidean gap in CSS pixels to the nearest interactive neighbor. */
+  nearestNeighborGapPx?: number;
+  /** Optional React source of the interactive element. */
+  reactSource?: ReactSourceInfo;
+  /** Human-readable description of the undersized target. */
+  message: string;
+  /** Actionable 1-line fix recommendation. */
+  suggestedFix: string;
+  /** Non-enumerable runtime WeakRef to the exact DOM node (in-browser HUD only). */
+  elementRef?: WeakRef<Element>;
+}
+
+/**
+ * Detected low-contrast text element (WCAG 2.1/2.2 SC 1.4.3).
+ */
+export interface ContrastIssue {
+  type: 'contrast';
+  /** Selector of the element with insufficient text contrast. */
+  selector: string;
+  /** Resolved effective foreground color serialized as `#rrggbb`. */
+  foregroundColor: string;
+  /** Alpha-composited background color serialized as `#rrggbb`. */
+  backgroundColor: string;
+  /** Computed WCAG relative luminance contrast ratio (floored to 2 decimals). */
+  contrastRatio: number;
+  /** Required minimum WCAG AA contrast ratio (`4.5` normal text, `3` large text). */
+  requiredRatio: number;
+  /** Computed font size in CSS pixels. */
+  fontSizePx: number;
+  /** `true` when text qualifies as WCAG large text (`>= 24px`, or `>= 18.66px` bold). */
+  isLargeText: boolean;
+  /** Deterministic compliant foreground hex color fix (`#rrggbb`) meeting `requiredRatio`. */
+  suggestedColor: string;
+  /** Truncated sample of direct text content (max 60 characters). */
+  textSample?: string;
+  /** Optional React source of the element. */
+  reactSource?: ReactSourceInfo;
+  /** Human-readable description of the contrast failure. */
+  message: string;
+  /** Actionable 1-line fix recommendation. */
+  suggestedFix: string;
+  /** Non-enumerable runtime WeakRef to the exact DOM node (in-browser HUD only). */
+  elementRef?: WeakRef<Element>;
+}
+
+/**
  * Complete layout diagnostic report produced by `scanLayout` or `auditPageLayout`.
  */
 export interface LayoutReport {
@@ -239,7 +303,11 @@ export interface LayoutReport {
   sticky: StickyIssue[];
   /** Detected trapped high `z-index` or captured `position: fixed` elements. */
   stacking: StackingIssue[];
-  /** Total count across all detected issue arrays (`overflow + sticky + stacking + cls`). */
+  /** Detected undersized or crowded interactive touch targets (optional for backwards compatibility with 1.3 reports). */
+  touchTargets?: TouchTargetIssue[];
+  /** Detected WCAG low-contrast text elements (optional for backwards compatibility with 1.3 reports). */
+  contrast?: ContrastIssue[];
+  /** Total count across all detected issue arrays. */
   totalIssues: number;
 }
 
@@ -255,6 +323,12 @@ export interface LayoutScanOptions {
   minZIndexThreshold?: number;
   /** Maximum DOM traversal depth (open shadow roots count as one level). Defaults to `200`. */
   maxDepth?: number;
+  /** Check interactive element touch target sizes (WCAG 2.2 SC 2.5.8). Defaults to `true`. */
+  checkTouchTargets?: boolean;
+  /** Check text color contrast against composited backgrounds (WCAG 2.1/2.2 SC 1.4.3). Defaults to `true`. */
+  checkContrast?: boolean;
+  /** Explicit minimum touch target dimension in CSS pixels (default: `44` on viewports `<= 1024px`, `24` otherwise). */
+  minTouchTargetPx?: number;
   /** Whether `startLayoutScan` mounts the Shadow DOM diagnostic HUD. Defaults to `true`. */
   overlay?: boolean;
   /** Whether `startLayoutScan` observes CLS layout shifts via `PerformanceObserver`. Defaults to `true`. */
@@ -275,6 +349,12 @@ export interface PlaywrightAuditOptions {
   minZIndexThreshold?: number;
   /** Maximum DOM traversal depth (open shadow roots count as one level). Defaults to `200`. */
   maxDepth?: number;
+  /** Check interactive element touch target sizes (WCAG 2.2 SC 2.5.8). Defaults to `true`. */
+  checkTouchTargets?: boolean;
+  /** Check text color contrast against composited backgrounds (WCAG 2.1/2.2 SC 1.4.3). Defaults to `true`. */
+  checkContrast?: boolean;
+  /** Explicit minimum touch target dimension in CSS pixels (default: `44` on viewports `<= 1024px`, `24` otherwise). */
+  minTouchTargetPx?: number;
   /**
    * Maximum allowed CLS total before `expectNoLayoutBugs` fails. Defaults to `0.1`.
    * `auditPageLayout` never throws; use `isLayoutReportFailing(report, { maxCls })` to get a verdict.
@@ -282,7 +362,11 @@ export interface PlaywrightAuditOptions {
   maxCls?: number;
   /** Wait duration in milliseconds to observe additional CLS shifts inside the page. Defaults to `0`. */
   waitForClsMs?: number;
-  /** Categories that cause `expectNoLayoutBugs` to throw. All default to `true`. */
+  /**
+   * Categories that cause `expectNoLayoutBugs` to throw.
+   * `overflow`, `sticky`, `stacking`, `cls` default to `true`.
+   * `latentStacking`, `touchTargets`, and `contrast` default to `false` (opt-in).
+   */
   failOn?: {
     overflow?: boolean;
     sticky?: boolean;
@@ -290,6 +374,10 @@ export interface PlaywrightAuditOptions {
     cls?: boolean;
     /** Also fail on latent (`severity: 'low'`) stacking traps. Defaults to `false`. */
     latentStacking?: boolean;
+    /** Also fail on touch target size issues. Defaults to `false`. */
+    touchTargets?: boolean;
+    /** Also fail on WCAG contrast issues. Defaults to `false`. */
+    contrast?: boolean;
   };
 }
 
@@ -317,6 +405,12 @@ export interface PageLike {
   screenshot?: (options?: PageScreenshotOptions) => Promise<Uint8Array>;
 }
 
+export type {
+  AgentSnapshot,
+  AgentSnapshotCategory,
+  AgentSnapshotIssueItem,
+  AgentSnapshotOptions,
+} from './core/agent-snapshot';
 export type { LayoutVerdictOptions } from './core/verdict';
 export type {
   DiffCategoryResult,

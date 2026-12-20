@@ -1439,7 +1439,7 @@ describe('layout-scan', () => {
   it('CLI prints help, --ci, --snippet, --agent-prompt, --bookmarklet, --version, and rejects unknown flags', () => {
     const help = runCli(['--help']);
     expect(help.exitCode).toBe(0);
-    expect(help.output).toContain('layout-scan v1.3.1');
+    expect(help.output).toContain('layout-scan v1.4.0');
     expect(help.output).toContain('check <url>');
     expect(help.output).toContain('--format <fmt>');
     expect(help.output).toContain('--pr-comment');
@@ -1468,7 +1468,7 @@ describe('layout-scan', () => {
 
     const version = runCli(['--version']);
     expect(version.exitCode).toBe(0);
-    expect(version.output.trim()).toBe('layout-scan v1.3.1');
+    expect(version.output.trim()).toBe('layout-scan v1.4.0');
 
     const bad = runCli(['--nope']);
     expect(bad.exitCode).toBe(1);
@@ -1493,7 +1493,7 @@ describe('layout-scan', () => {
         const stdout = execFileSync(process.execPath, [binLink, '--version'], {
           encoding: 'utf8',
         });
-        expect(stdout.trim()).toBe('layout-scan v1.3.1');
+        expect(stdout.trim()).toBe('layout-scan v1.4.0');
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1568,7 +1568,7 @@ describe('layout-scan', () => {
     });
     expect(init?.result).toMatchObject({
       protocolVersion: '2025-03-26',
-      serverInfo: { name: 'layout-scan', version: '1.3.1' },
+      serverInfo: { name: 'layout-scan', version: '1.4.0' },
     });
 
     const notif = await handleMcpMessage({
@@ -1583,7 +1583,11 @@ describe('layout-scan', () => {
       method: 'tools/list',
     });
     const tools = (list?.result as { tools: Array<{ name: string }> }).tools;
-    expect(tools.map((t) => t.name)).toEqual(['audit_url', 'get_ci_guard']);
+    expect(tools.map((t) => t.name)).toEqual([
+      'audit_url',
+      'get_layout_snapshot',
+      'get_ci_guard',
+    ]);
 
     const ciGuard = await handleMcpMessage({
       jsonrpc: '2.0',
@@ -2365,6 +2369,8 @@ describe('layout-scan', () => {
       'layout-scan/broken-sticky',
       'layout-scan/trapped-z-index',
       'layout-scan/cls',
+      'layout-scan/touch-target',
+      'layout-scan/contrast',
     ]);
 
     const results = sarif.runs[0]!.results;

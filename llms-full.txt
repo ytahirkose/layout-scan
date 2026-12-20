@@ -1,13 +1,14 @@
-# layout-scan (v1.3.0) — Complete LLM & Agent Reference
+# layout-scan (v1.4.0) — Complete LLM & Agent Reference
 
-> Zero-dependency CSS geometry & layout bug diagnostic library (`react-scan` for CSS bugs).
+> Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 
 - Live Demo: https://ytahirkose.github.io/layout-scan/
 - Full Guide: https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md
+- Security Policy: https://github.com/ytahirkose/layout-scan/blob/main/SECURITY.md
 
 ## Package Entry Points (`package.json` exports)
-- `layout-scan`: Browser/SSR diagnostic API (`dist/index.js`, `dist/index.cjs`, `dist/index.d.ts`)
-- `layout-scan/playwright`: Self-contained Playwright/Puppeteer CI guard (`dist/playwright.js`, `dist/playwright.cjs`, `dist/playwright.d.ts`)
+- `layout-scan`: Browser/SSR diagnostic API (`dist/index.js`, `dist/index.cjs`, `dist/index.d.ts`, `dist/index.d.cts`)
+- `layout-scan/playwright`: Self-contained Playwright/Puppeteer CI guard (`dist/playwright.js`, `dist/playwright.cjs`, `dist/playwright.d.ts`, `dist/playwright.d.cts`)
 - `layout-scan/llms.txt`: Concise LLM reference
 - `layout-scan/package.json`: Package manifest
 - CLI binary (`layout-scan`): `dist/cli.cjs`
@@ -22,6 +23,9 @@ export interface LayoutScanOptions {
   overflowTolerance?: number;          // default: 1
   minZIndexThreshold?: number;         // default: 50
   maxDepth?: number;                   // default: 200
+  checkTouchTargets?: boolean;         // default: true
+  checkContrast?: boolean;             // default: true
+  minTouchTargetPx?: number;           // default: 44 on <= 1024px viewports, 24 on desktop
   overlay?: boolean;                   // default: true
   trackCls?: boolean;                  // default: true
   onReport?: (report: LayoutReport) => void;
@@ -32,6 +36,9 @@ export interface PlaywrightAuditOptions {
   overflowTolerance?: number;          // default: 1
   minZIndexThreshold?: number;         // default: 50
   maxDepth?: number;                   // default: 200
+  checkTouchTargets?: boolean;         // default: true
+  checkContrast?: boolean;             // default: true
+  minTouchTargetPx?: number;           // default: 44 on <= 1024px viewports, 24 on desktop
   maxCls?: number;                     // default: 0.1
   waitForClsMs?: number;               // default: 0
   failOn?: {
@@ -39,31 +46,45 @@ export interface PlaywrightAuditOptions {
     sticky?: boolean;                  // default: true
     stacking?: boolean;                // default: true
     cls?: boolean;                     // default: true
+    latentStacking?: boolean;          // default: false
+    touchTargets?: boolean;            // default: false (opt-in)
+    contrast?: boolean;                // default: false (opt-in)
   };
 }
 ```
 
 ### Core Functions (`layout-scan`)
-- `scanLayout(options?: LayoutScanOptions): LayoutReport` — Synchronous single-pass audit reusing per-scan `WeakMap<Element, CSSStyleDeclaration | null>` and `WeakMap<Element, DOMRect | null>` caches. 100% SSR-safe.
+- `scanLayout(options?: LayoutScanOptions): LayoutReport` — Synchronous single-pass audit reusing per-scan `WeakMap` style/rect/selector/react caches. 100% SSR-safe.
 - `startLayoutScan(options?: LayoutScanOptions): () => void` — Mounts Shadow DOM HUD (`#layout-scan-hud-root` with `data-layout-scan-ignore="true"`), tracks CLS via `PerformanceObserver` (rAF-throttled), listens to resize, returns teardown cleanup.
 - `stopLayoutScan(): void` — Tears down active HUD and observers.
 - `diagnoseStackingContext(el: Element): StackingDiagnosis` — Traces ancestor stacking contexts and identifies `trappedBy`.
 - `findTrappedZIndexElements(root?, maxDepth = 200, minZIndexThreshold = 50): StackingIssue[]`
 - `findBrokenSticky(root?, maxDepth = 200): StickyIssue[]`
 - `findOverflowElements(root?, tolerance = 1, maxDepth = 200): OverflowIssue[]`
+- `findSmallTouchTargets(root?, minTouchTargetPx?, maxDepth = 200): TouchTargetIssue[]`
+- `findLowContrastElements(root?, maxDepth = 200): ContrastIssue[]`
 - `observeLayoutShifts(onShift: (issue: ClsIssue) => void): () => void`
 - `computeClsScore(entries: ReadonlyArray<{ value: number; startTime: number }>): number` — Core Web Vitals max session window (1000ms gap, 5000ms max window).
 - `extractReactSource(el: Element | null | undefined): ReactSourceInfo | undefined` — Inspects `__reactFiber$` / `__reactInternalInstance$`; parses React 19 `_debugStack?.stack` first, falling back to React 18 `_debugSource`.
-- `formatForAgent(report: LayoutReport): string` — Produces compact Markdown diagnostic output (`## CLS`, `## OVERFLOW`, `## BROKEN STICKY`, `## TRAPPED Z-INDEX`).
-- `formatGitHubPrComment(reports: LayoutReport | LayoutReport[], options?: GitHubPrCommentOptions): string` — Formats pass/fail status header, Markdown summary table (`Viewport | CLS | Overflow | Sticky | Stacking | Status`), optional `![Layout Scan](screenshotUrl)`, and collapsible `<details>` with `formatForAgent(...)`.
+- `formatForAgent(report: LayoutReport): string` — Markdown diagnostic output (`## CLS`, `## OVERFLOW`, `## BROKEN STICKY`, `## TRAPPED Z-INDEX`, plus `## TOUCH TARGETS` & `## CONTRAST` when present).
+- `formatAgentSnapshot(report: LayoutReport, options?: AgentSnapshotOptions): string` — Token-efficient summary (`format: 'text' | 'json'`, `maxPerCategory = 5`, `includeRects = false`) with severity counts, top issues, concise fixes, and React file:line.
+- `formatGitHubPrComment(reports: LayoutReport | LayoutReport[], options?: GitHubPrCommentOptions): string` — Pass/fail status header, summary table (adds `Touch` & `Contrast` columns when findings exist or `failOn` opts in), safe `http`/`https` screenshot embed, and backtick-safe `<details>` block.
+- `formatSarif(reports, options?): SarifLog` — SARIF 2.1.0 log with rules `layout-scan/overflow`, `layout-scan/broken-sticky`, `layout-scan/trapped-z-index`, `layout-scan/cls`, `layout-scan/touch-target`, `layout-scan/contrast`.
+- `diffLayoutReports(baseline, current, options?): LayoutReportDiff` — Fingerprint diffing across all categories (optional `touchTargets`/`contrast` compatible with saved 1.3 reports).
+- `diffLayoutReportsByViewport(baselines, currents, options?): LayoutReportSetDiff`
+- `formatDiffForAgent(diff): string`
+- `isLayoutReportFailing(report, options?): boolean`
+- `countBlockingIssues(report, options?): number`
 
 ### Playwright / Puppeteer CI Guard (`layout-scan/playwright`)
 - `auditPageLayout(page: PageLike, options?: PlaywrightAuditOptions): Promise<LayoutReport>`
 - `expectNoLayoutBugs(page: PageLike, options?: PlaywrightAuditOptions): Promise<LayoutReport>`
-- `captureAnnotatedScreenshot(page: PageLike, report: LayoutReport, outputPath?: string, options?: { fullPage?: boolean; cleanup?: boolean }): Promise<Uint8Array | null>` — Injects numbered `#1`, `#2` overlays highlighting overflow (`#ef4444`), sticky blockers (`#f59e0b`), and stacking traps (`#8b5cf6`), calls `page.screenshot(...)`, and cleans up afterward (`cleanup !== false`).
-- `formatGitHubPrComment(reports: LayoutReport | LayoutReport[], options?: GitHubPrCommentOptions): string`
+- `captureAnnotatedScreenshot(page: PageLike, report: LayoutReport, outputPath?: string, options?: { fullPage?: boolean; cleanup?: boolean }): Promise<Uint8Array | null>`
+- `formatGitHubPrComment(reports, options?): string`
+- `isLayoutReportFailing(report, options?): boolean`
+- `countBlockingIssues(report, options?): number`
 
-Uses a single shared self-contained browser evaluator (`evaluatePageLayoutInBrowser` compiled from `createLayoutEngine` with `CSS.escape` support) and async `PerformanceObserver({ type: 'layout-shift', buffered: true })` with double-`requestAnimationFrame` + `takeRecords()`.
+Uses a build-time bundled IIFE of `createLayoutEngine` (`virtual:layout-scan-engine-source`) so Playwright and CDP evaluations never depend on runtime `Function.prototype.toString()`.
 
 ---
 
@@ -71,30 +92,35 @@ Uses a single shared self-contained browser evaluator (`evaluatePageLayoutInBrow
 
 ### 1. Stacking Context & Trapped `z-index`
 Triggers checked:
-`position: fixed`, `position: sticky`, positioned + numeric `z-index`, flex/grid child + numeric `z-index`, `opacity < 1`, `transform`, `translate`, `scale`, `rotate`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `view-transition-name`, `mix-blend-mode != normal`, `contain: layout|paint|strict|content`, `will-change` of stacking props, `container-type: size|inline-size`, `transform-style: preserve-3d`, `isolation: isolate`.
+`position: fixed`, `position: sticky`, positioned + numeric `z-index`, flex/grid child + numeric `z-index`, `opacity < 1` (including `%`), `transform`, `translate`, `scale`, `rotate`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `view-transition-name`, `mix-blend-mode != normal`, `contain: layout|paint|strict|content`, `will-change` of stacking props, `container-type: size|inline-size`, `transform-style: preserve-3d`, `isolation: isolate`.
 
 Safeguards:
-- Top-layer elements matching `:modal` or `:popover-open` are exempt.
-- Root wrappers `#__next`, `#root`, `#app`, `[data-radix-portal]`, `[data-overlay-container]` are exempt when their ONLY stacking trigger is `isolation: isolate`.
-- Default `minZIndexThreshold` is `50`.
-- `position: fixed` elements inside `transform`, `translate`, `scale`, `rotate`, `filter`, `backdrop-filter`, `perspective`, `contain`, or `will-change` containers are **always** reported as `severity: 'high'` even when `z-index` is `auto` or `< 50`.
+- `:modal` / `:popover-open` top-layer elements exempt.
+- Root wrappers `#__next`, `#root`, `#app`, `[data-radix-portal]`, `[data-overlay-container]` exempt when ONLY `isolation: isolate` is set.
+- `position: fixed` inside `transform`, `translate`, `scale`, `rotate`, `filter`, `backdrop-filter`, `perspective`, `contain`, or `will-change` is always `severity: 'high'`.
+- Trapped `z-index` is `severity: 'medium'` only when an overlapping sibling stacking context paints above the trap (checking CSS `z-index` applicability and connected tree order); otherwise `severity: 'low'` (latent, non-failing unless `failOn.latentStacking: true`).
 
 ### 2. Broken `position: sticky`
-- `missing-inset`: `top`, `bottom`, `left`, `right` are all `auto` / empty.
-- `ancestor-overflow`:
-  - `overflow: hidden` / `overflow-x: hidden` / `overflow-y: hidden` on an ancestor before `<html>` always blocks viewport sticky (`hidden` checked first so coerced `overflow-y: auto` blames `overflow-x: hidden`).
-  - `overflow: clip` / `overflow-x: clip` / `overflow-y: clip` NEVER blocks `position: sticky` and is never flagged.
-  - `overflow: auto | scroll` is ONLY flagged if the container lacks scroll room along the active sticky axis (`scrollHeight <= clientHeight + 1` for vertical sticky, `scrollWidth <= clientWidth + 1` for horizontal sticky). Actively scrollable containers are NOT flagged.
-- `no-scroll-room`: Direct parent matches or is smaller than the sticky element along the active sticky axis (`height` for vertical sticky, `width` for horizontal sticky).
+- `missing-inset`, `ancestor-overflow` (`hidden` and non-scrolling `auto`/`scroll`; never `clip`), axis-aware `no-scroll-room`.
 
 ### 3. Horizontal Overflow Radar
-- Accounts for `window.scrollX` on non-`fixed` elements (`docLeft = rect.left + scrollX`, `docRight = rect.right + scrollX`).
-- Excludes elements visually clipped by an ancestor fitting inside the viewport (`overflow-x: hidden|clip|auto|scroll`) OR when `<html>` (`document.documentElement`) has `overflow-x: hidden|clip`.
-- Deduplicates ancestor/descendant overflow spam when an already-flagged ancestor accounts for the overflow.
+- `window.scrollX`-aware, checks `<html>` `overflow-x: hidden|clip`, skips `position: fixed` false clipping by ordinary non-containing-block ancestors, deduplicates ancestor/descendant spam, emits `host >>> inner` selectors across open shadow roots.
 
-### 4. Core Web Vitals CLS
-- Filters out `hadRecentInput: true`.
-- Computes max session window score (1000ms gap, 5000ms max session duration).
+### 4. Touch Target Size (WCAG 2.2 SC 2.5.8)
+- Checks visible, enabled, non-`aria-hidden` elements matching `button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])`.
+- Default `minTouchTargetPx`: `44` on viewports `<= 1024px`, `24` on desktop (`> 1024px`).
+- `severity: 'error'` when `< 24px` (with edge-to-edge Euclidean crowding detection against nearest non-nested interactive neighbor when `< 24px` apart); `'warning'` when `>= 24px` and `< minTouchTargetPx`.
+- Opt-in CI gating (`failOn.touchTargets: true` or CLI `--check-a11y`).
+
+### 5. WCAG Color Contrast (SC 1.4.3)
+- Parses `rgb()`, `rgba()`, modern space-separated `rgb(r g b / a)`, `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `transparent`, and all standard CSS Color 4 named colors.
+- Alpha-composites ancestor `background-color` layers up to `<html>` (white `#ffffff` canvas fallback) and applies effective ancestor `opacity`.
+- Skips elements over non-solid `background-image` gradients/images (when background color is not opaque), SVG namespace nodes, disabled controls, and `aria-hidden` subtrees.
+- Requires `4.5:1` for normal text, `3:1` for large text (`>= 24px` or `>= 18.66px` bold). Emits deterministic hue-preserving compliant `suggestedColor` (`#rrggbb`).
+- Opt-in CI gating (`failOn.contrast: true` or CLI `--check-a11y`).
+
+### 6. Core Web Vitals CLS
+- Filters out `hadRecentInput: true`; ignores non-finite values; computes max session window (1000ms gap, 5000ms max window).
 
 ---
 
@@ -102,27 +128,15 @@ Safeguards:
 
 ### CLI Commands
 ```bash
-npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
-npx layout-scan mcp
-npx layout-scan --snippet
-npx layout-scan --ci
-npx layout-scan --agent-prompt
-npx layout-scan --bookmarklet
+npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
+npx layout-scan --snippet | --ci | --agent-prompt | --bookmarklet | --version | --help
 ```
 
-`layout-scan check` dynamically attempts `playwright` / `playwright-core`, falling back to local Chrome / Chromium / Edge headless via zero-dependency Node CDP (`fetch` + native `WebSocket`).
-
 ### MCP Server (`layout-scan mcp`)
-Zero-dependency stdio JSON-RPC 2.0 server supporting `initialize`, `ping`, `tools/list`, and `tools/call`:
-- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both', maxCls?: 0.1, waitForClsMs?: 250 })`
+Zero-dependency stdio JSON-RPC 2.0 server (`10 MiB` max line guard) supporting `initialize`, `ping`, `tools/list`, and `tools/call`:
+- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both', maxCls?: 0.1, waitForClsMs?: 250, checkA11y?: false })`
+- `get_layout_snapshot({ url, viewport?: 'mobile' | 'desktop' | 'both', maxCls?: 0.1, waitForClsMs?: 250, maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false })`
 - `get_ci_guard({ targetUrl?: 'http://localhost:3000', maxCls?: 0.1, mode?: 'playwright' | 'snippet' | 'agent-prompt' })`
 
----
-
-## HUD Controls & Shortcuts
-- `Alt+Shift+L`: Toggle minimize-to-pill / expand HUD.
-- `Z-Index Inspect`: Live hover crosshair preview -> click to lock dual-highlight (purple target + amber trap + SVG arrow) -> `Escape` to cancel.
-- `Copy for Agent`: `navigator.clipboard.writeText` + `document.execCommand('copy')` fallback.
-
-## shadcn v4 Registry
-`registry/layout-scan-dev.json` installs `<LayoutScanDev />` with `"devDependencies": ["layout-scan"]`.
+Both `audit_url` and `get_layout_snapshot` restrict URLs to `http://`/`https://` by default; `file://` requires `--allow-file-urls` and host allowlisting uses `--allowed-hosts <h1,h2>`.

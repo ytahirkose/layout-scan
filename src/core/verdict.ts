@@ -6,7 +6,11 @@ import type { LayoutReport, StackingIssue } from '../types';
 export interface LayoutVerdictOptions {
   /** Maximum allowed CLS session score. `0` means any shift fails. Defaults to `0.1`. */
   maxCls?: number;
-  /** Categories that count toward failure. All default to `true`. */
+  /**
+   * Categories that count toward failure.
+   * `overflow`, `sticky`, `stacking`, `cls` default to `true`.
+   * `latentStacking`, `touchTargets`, and `contrast` default to `false` (opt-in).
+   */
   failOn?: {
     overflow?: boolean;
     sticky?: boolean;
@@ -17,6 +21,10 @@ export interface LayoutVerdictOptions {
      * competitor currently painting above its stacking context). Defaults to `false`.
      */
     latentStacking?: boolean;
+    /** Also fail on touch target size issues (WCAG 2.2 SC 2.5.8). Defaults to `false`. */
+    touchTargets?: boolean;
+    /** Also fail on WCAG low-contrast text issues (SC 1.4.3). Defaults to `false`. */
+    contrast?: boolean;
   };
 }
 
@@ -33,7 +41,8 @@ function isBlockingStackingIssue(issue: StackingIssue, includeLatent: boolean): 
 
 /**
  * Counts findings that make a report fail under the given thresholds:
- * overflow + sticky + non-latent stacking traps + CLS entries (only when `clsTotal` exceeds `maxCls`).
+ * overflow + sticky + non-latent stacking traps + CLS entries (only when `clsTotal` exceeds `maxCls`),
+ * plus touchTargets / contrast only when opted in via `failOn`.
  */
 export function countBlockingIssues(
   report: LayoutReport,
@@ -53,12 +62,19 @@ export function countBlockingIssues(
   if (failOn.cls !== false && isClsOverThreshold(report.clsTotal, maxCls)) {
     count += report.cls.length;
   }
+  if (failOn.touchTargets === true) {
+    count += report.touchTargets?.length ?? 0;
+  }
+  if (failOn.contrast === true) {
+    count += report.contrast?.length ?? 0;
+  }
   return count;
 }
 
 /**
  * Returns `true` when a `LayoutReport` should fail a CI gate under the given thresholds.
- * Latent (`severity: 'low'`) stacking traps do not fail unless `failOn.latentStacking` is set.
+ * Latent (`severity: 'low'`) stacking traps, `touchTargets`, and `contrast` do not fail
+ * unless explicitly enabled in `failOn`.
  */
 export function isLayoutReportFailing(
   report: LayoutReport,
@@ -72,6 +88,8 @@ export function isLayoutReportFailing(
     (failOn.sticky !== false && report.sticky.length > 0) ||
     (failOn.stacking !== false &&
       report.stacking.some((issue) => isBlockingStackingIssue(issue, includeLatent))) ||
-    (failOn.cls !== false && isClsOverThreshold(report.clsTotal, maxCls))
+    (failOn.cls !== false && isClsOverThreshold(report.clsTotal, maxCls)) ||
+    (failOn.touchTargets === true && (report.touchTargets?.length ?? 0) > 0) ||
+    (failOn.contrast === true && (report.contrast?.length ?? 0) > 0)
   );
 }

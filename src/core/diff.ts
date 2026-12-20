@@ -1,8 +1,10 @@
 import type {
+  ContrastIssue,
   LayoutReport,
   OverflowIssue,
   StackingIssue,
   StickyIssue,
+  TouchTargetIssue,
 } from '../types';
 
 /**
@@ -36,6 +38,8 @@ export interface LayoutReportDiff {
   overflow: DiffCategoryResult<OverflowIssue>;
   sticky: DiffCategoryResult<StickyIssue>;
   stacking: DiffCategoryResult<StackingIssue>;
+  touchTargets: DiffCategoryResult<TouchTargetIssue>;
+  contrast: DiffCategoryResult<ContrastIssue>;
   baselineClsTotal: number;
   currentClsTotal: number;
   clsDelta: number;
@@ -80,6 +84,22 @@ function looseStickyFingerprint(issue: StickyIssue): string {
 
 function looseStackingFingerprint(issue: StackingIssue): string {
   return `stacking|${stripPositional(issue.selector)}|${stripPositional(issue.trappedBySelector)}|${issue.trappedByProperty}`;
+}
+
+function touchTargetFingerprint(issue: TouchTargetIssue): string {
+  return `touch-target|${issue.selector}|${issue.severity}`;
+}
+
+function looseTouchTargetFingerprint(issue: TouchTargetIssue): string {
+  return `touch-target|${stripPositional(issue.selector)}|${issue.severity}`;
+}
+
+function contrastFingerprint(issue: ContrastIssue): string {
+  return `contrast|${issue.selector}|${issue.foregroundColor}|${issue.backgroundColor}`;
+}
+
+function looseContrastFingerprint(issue: ContrastIssue): string {
+  return `contrast|${stripPositional(issue.selector)}|${issue.foregroundColor}|${issue.backgroundColor}`;
 }
 
 function overflowFingerprint(issue: OverflowIssue): string {
@@ -165,18 +185,38 @@ export function diffLayoutReports(
     stackingFingerprint,
     looseStackingFingerprint,
   ]);
+  const touchTargets = diffIssueCategory(
+    baseline.touchTargets ?? [],
+    current.touchTargets ?? [],
+    [touchTargetFingerprint, looseTouchTargetFingerprint],
+  );
+  const contrast = diffIssueCategory(
+    baseline.contrast ?? [],
+    current.contrast ?? [],
+    [contrastFingerprint, looseContrastFingerprint],
+  );
 
   const clsDelta = Number((current.clsTotal - baseline.clsTotal).toFixed(4));
   const clsRegressed = threshold === 0 ? clsDelta > 0 : clsDelta >= threshold;
 
   const addedCount =
-    overflow.added.length + sticky.added.length + stacking.added.length;
+    overflow.added.length +
+    sticky.added.length +
+    stacking.added.length +
+    touchTargets.added.length +
+    contrast.added.length;
   const resolvedCount =
-    overflow.resolved.length + sticky.resolved.length + stacking.resolved.length;
+    overflow.resolved.length +
+    sticky.resolved.length +
+    stacking.resolved.length +
+    touchTargets.resolved.length +
+    contrast.resolved.length;
   const unchangedCount =
     overflow.unchanged.length +
     sticky.unchanged.length +
-    stacking.unchanged.length;
+    stacking.unchanged.length +
+    touchTargets.unchanged.length +
+    contrast.unchanged.length;
 
   return {
     baselineUrl: baseline.url,
@@ -186,6 +226,8 @@ export function diffLayoutReports(
     overflow,
     sticky,
     stacking,
+    touchTargets,
+    contrast,
     baselineClsTotal: baseline.clsTotal,
     currentClsTotal: current.clsTotal,
     clsDelta,
@@ -291,6 +333,18 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
         `  fix: ${item.suggestedFix}`,
       );
     }
+    for (const item of diff.touchTargets.added) {
+      lines.push(
+        `- [touch-target] ${item.selector} (${item.width}x${item.height}px < ${item.minRequired}px)`,
+        `  fix: ${item.suggestedFix}`,
+      );
+    }
+    for (const item of diff.contrast.added) {
+      lines.push(
+        `- [contrast] ${item.selector} (${item.contrastRatio.toFixed(2)}:1 < ${item.requiredRatio}:1, ${item.foregroundColor} on ${item.backgroundColor})`,
+        `  fix: ${item.suggestedFix}`,
+      );
+    }
   } else {
     lines.push(`No regressions detected (${diff.resolvedCount} issue(s) resolved).`);
   }
@@ -305,6 +359,12 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
     }
     for (const item of diff.stacking.resolved) {
       lines.push(`- [stacking] ${item.selector} (was trapped by ${item.trappedBySelector})`);
+    }
+    for (const item of diff.touchTargets.resolved) {
+      lines.push(`- [touch-target] ${item.selector} (${item.width}x${item.height}px)`);
+    }
+    for (const item of diff.contrast.resolved) {
+      lines.push(`- [contrast] ${item.selector} (${item.foregroundColor} on ${item.backgroundColor})`);
     }
   }
 

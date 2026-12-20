@@ -73,6 +73,13 @@ export function toPageAuditInput(options: PlaywrightAuditOptions = {}): PageAudi
     minZIndexThreshold: options.minZIndexThreshold ?? 50,
     maxDepth: options.maxDepth ?? DEFAULT_PAGE_AUDIT_MAX_DEPTH,
     waitForClsMs: options.waitForClsMs ?? 0,
+    ...(options.checkTouchTargets !== undefined
+      ? { checkTouchTargets: options.checkTouchTargets }
+      : {}),
+    ...(options.checkContrast !== undefined ? { checkContrast: options.checkContrast } : {}),
+    ...(options.minTouchTargetPx !== undefined
+      ? { minTouchTargetPx: options.minTouchTargetPx }
+      : {}),
   };
 }
 
