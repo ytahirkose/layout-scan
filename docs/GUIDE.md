@@ -1,6 +1,6 @@
 # layout-scan Guide & Reference
 
-Complete guide for **`layout-scan` v1.3.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+Complete guide for **`layout-scan` v1.4.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 - **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
@@ -15,6 +15,9 @@ Complete guide for **`layout-scan` v1.3.0** — zero-dependency CSS geometry & l
 | **Broken `position: sticky`** | Ancestor `overflow: hidden`, non-scrolling `auto`/`scroll` containers on the active sticky axis, missing inset (`top`/`bottom`/`left`/`right` all `auto`), and axis-aware parent `no-scroll-room` (properly allows `overflow: clip` and genuinely scrollable `auto`/`scroll` containers) | Blocking ancestor selector + accurate `hidden` -> `clip` remediation |
 | **Horizontal Overflow** | Visible elements exceeding viewport bounds (accounting for `window.scrollX`), excluding clipped ancestors and `<html style="overflow-x: hidden|clip">`, and deduplicating ancestor/descendant spam | Exact root culprit selector, `+Npx` overflow delta, direction (`left`/`right`/`both`), React source |
 | **CLS Layout Shifts** | Real Chromium `PerformanceObserver({ type: 'layout-shift', buffered: true })` with CWV **max session window** scoring (1s gap / 5s max window), filtering `hadRecentInput: true` | Session CLS score, `dx`/`dy` vector arrows with ghost pre-shift outline, shifted selector, React source |
+| **Touch Targets** *(v1.4.0, opt-in `--check-a11y`)* | `findSmallTouchTargets()` checks interactive elements against WCAG 2.2 AA SC 2.5.8 (`24px` error, `44px` mobile warning) and crowding spacing | Target selector, measured `width × height`, nearest interactive neighbor gap |
+| **WCAG Contrast** *(v1.4.0, opt-in `--check-a11y`)* | `findLowContrastElements()` composites ancestor backgrounds against WCAG 2.1/2.2 AA (`4.5:1` normal, `3:1` large text) | Foreground/background colors, contrast ratio, deterministic `suggestedColor` hex fix |
+| **Agent Snapshot** *(v1.4.0)* | `formatAgentSnapshot()` and MCP tool `get_layout_snapshot` emit compact, token-efficient Markdown summaries | Structured layout health snapshot ready for LLM coding agents |
 
 ---
 
@@ -35,7 +38,7 @@ npx layout-scan check http://localhost:3000 --pr-comment --screenshot artifacts/
 ### All CLI Commands & Flags
 
 ```bash
-npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
 npx layout-scan mcp             # Start stdio MCP server
 npx layout-scan --snippet       # Print 1-line dev setup
 npx layout-scan --ci            # Print Playwright CI guard template
