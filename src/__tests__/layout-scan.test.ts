@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,6 +46,10 @@ import {
 } from '../cli';
 import { copyText } from '../overlay/hud';
 import type { LayoutReport, PageLike } from '../types';
+
+const PKG_VERSION = (
+  JSON.parse(readFileSync(`${process.cwd()}/package.json`, 'utf8')) as { version: string }
+).version;
 
 function mockRect(
   el: Element,
@@ -1439,7 +1444,7 @@ describe('layout-scan', () => {
   it('CLI prints help, --ci, --snippet, --agent-prompt, --bookmarklet, --version, and rejects unknown flags', () => {
     const help = runCli(['--help']);
     expect(help.exitCode).toBe(0);
-    expect(help.output).toContain('layout-scan v1.5.0');
+    expect(help.output).toContain(`layout-scan v${PKG_VERSION}`);
     expect(help.output).toContain('check <url>');
     expect(help.output).toContain('--format <fmt>');
     expect(help.output).toContain('--pr-comment');
@@ -1468,7 +1473,7 @@ describe('layout-scan', () => {
 
     const version = runCli(['--version']);
     expect(version.exitCode).toBe(0);
-    expect(version.output.trim()).toBe('layout-scan v1.5.0');
+    expect(version.output.trim()).toBe(`layout-scan v${PKG_VERSION}`);
 
     const bad = runCli(['--nope']);
     expect(bad.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
@@ -1493,7 +1498,7 @@ describe('layout-scan', () => {
         const stdout = execFileSync(process.execPath, [binLink, '--version'], {
           encoding: 'utf8',
         });
-        expect(stdout.trim()).toBe('layout-scan v1.5.0');
+        expect(stdout.trim()).toBe(`layout-scan v${PKG_VERSION}`);
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1568,7 +1573,7 @@ describe('layout-scan', () => {
     });
     expect(init?.result).toMatchObject({
       protocolVersion: '2025-03-26',
-      serverInfo: { name: 'layout-scan', version: '1.5.0' },
+      serverInfo: { name: 'layout-scan', version: PKG_VERSION },
     });
 
     const notif = await handleMcpMessage({

@@ -1,11 +1,19 @@
 {
   "name": "layout-scan",
-  "version": "1.5.0",
+  "mcpName": "io.github.ytahirkose/layout-scan",
+  "version": "1.6.0",
   "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, broken position: sticky, WCAG touch targets & color contrast — with agent snapshots, MCP server, CLI URL checker, baseline gating, SARIF / GitHub annotations, and Playwright CI assertions.",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "playwright": [
+        "./dist/playwright.d.ts"
+      ]
+    }
+  },
   "bin": {
     "layout-scan": "dist/cli.cjs"
   },
@@ -44,7 +52,8 @@
     "llms.txt",
     "llms-full.txt",
     "registry",
-    "skills"
+    "skills",
+    "server.json"
   ],
   "sideEffects": false,
   "scripts": {
@@ -53,7 +62,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run",
-    "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build"
+    "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build",
+    "test:e2e": "vitest run --config test/e2e/vitest.e2e.config.mjs"
   },
   "keywords": [
     "css",
@@ -78,7 +88,16 @@
     "model-context-protocol",
     "baseline",
     "typescript",
-    "zero-dependencies"
+    "zero-dependencies",
+    "web-vitals",
+    "responsive",
+    "mobile",
+    "visual-regression",
+    "layout-testing",
+    "claude",
+    "cursor",
+    "llm",
+    "mcp-server"
   ],
   "author": {
     "name": "Yasar Tahir Kose",

@@ -33,3 +33,56 @@ jobs:
           node dist/cli.cjs --version
           node -e "const m=require('./dist/index.cjs');if(typeof m.scanLayout!=='function'||typeof m.compareWithBaseline!=='function')process.exit(1)"
           npm pack --dry-run
+
+  # Real-browser end-to-end tests (offline fixtures, Chrome preinstalled on the runner).
+  # This is the one job that must actually run them: LAYOUT_SCAN_E2E=1 turns a skip into a failure.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:e2e
+        env:
+          LAYOUT_SCAN_E2E: '1'
+
+  # engines.node is >=18: vitest/jsdom need Node 20+, so Node 18 runs a smoke test of the
+  # built package (library import, CLI --help, MCP tools/list) instead of the unit suite.
+  node18-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - name: Smoke-test the built package on Node 18
+        run: |
+          node --version
+          node -e "const m=require('./dist/index.cjs');if(typeof m.scanLayout!=='function')process.exit(1)"
+          node --input-type=module -e "const m=await import('./dist/index.js');const p=await import('./dist/playwright.js');if(typeof m.formatForAgent!=='function'||typeof p.expectNoLayoutBugs!=='function')process.exit(1)"
+          node dist/cli.cjs --help | grep -q 'layout-scan v'
+          node dist/cli.cjs check --help | grep -q -- '--allow-http-errors'
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | node dist/cli.cjs mcp | grep -q '"audit_url"'
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx --yes publint@0.3 --strict
+      - run: npx --yes @arethetypeswrong/cli@0.18 --pack . --exclude-entrypoints ./llms.txt ./llms-full.txt

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ytahirkose/layout-scan",
+  "title": "layout-scan",
+  "description": "Find CSS layout bugs in a URL: overflow, z-index traps, broken sticky, CLS, touch targets, contrast.",
+  "repository": {
+    "url": "https://github.com/ytahirkose/layout-scan",
+    "source": "github"
+  },
+  "websiteUrl": "https://ytahirkose.github.io/layout-scan/",
+  "version": "1.6.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "layout-scan",
+      "version": "1.6.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--allowed-hosts",
+          "description": "Comma-separated hostname allowlist; requests to other hosts (redirects, subresources, WebSockets) are blocked",
+          "isRequired": false,
+          "valueHint": "localhost,127.0.0.1"
+        },
+        {
+          "type": "named",
+          "name": "--allow-file-urls",
+          "description": "Allow file:// URLs in audit_url",
+          "isRequired": false
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "LAYOUT_SCAN_BROWSER_PATH",
+          "description": "Chrome/Edge executable for the zero-dependency CDP fallback (used when Playwright is not installed)",
+          "isRequired": false
+        },
+        {
+          "name": "LAYOUT_SCAN_MCP_ALLOWED_HOSTS",
+          "description": "Same as --allowed-hosts",
+          "isRequired": false
+        },
+        {
+          "name": "LAYOUT_SCAN_MCP_ALLOW_FILE_URLS",
+          "description": "Set to 1 to allow file:// URLs (same as --allow-file-urls)",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}
