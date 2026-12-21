@@ -1,5 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findLowContrastElements, findSmallTouchTargets, scanLayout, stopLayoutScan } from '../index';
+import {
+  compareWithBaseline,
+  diffLayoutReports,
+  findLowContrastElements,
+  findSmallTouchTargets,
+  formatGitHubAnnotations,
+  parseBaselineReports,
+  scanLayout,
+  stopLayoutScan,
+} from '../index';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { getBrowserPageEvaluator } from '../core/page-audit';
+import {
+  handleMcpMessage,
+  parseViewportSpec,
+  runCliAsync,
+  type AuditUrlOptions,
+  type AuditUrlResult,
+} from '../cli';
+import type { LayoutReport, OverflowIssue } from '../types';
 
 function mockRect(
   el: Element,
@@ -176,8 +197,7 @@ describe('v1.5.0 review fixes', () => {
 });
 
 describe('diff fingerprints', () => {
-  it('matches a touch target whose severity was re-classified instead of reporting added + resolved', async () => {
-    const { diffLayoutReports } = await import('../index');
+  it('matches a touch target whose severity was re-classified instead of reporting added + resolved', () => {
     const base = {
       url: 'http://localhost/',
       timestamp: 0,
@@ -206,5 +226,401 @@ describe('diff fingerprints', () => {
     expect(diff.touchTargets.added).toHaveLength(0);
     expect(diff.touchTargets.resolved).toHaveLength(0);
     expect(diff.hasRegressions).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// New features: ignoreSelectors, custom viewports, baseline gating, GitHub annotations, MCP
+// ---------------------------------------------------------------------------------------------
+
+
+function report(overrides: Partial<LayoutReport> = {}): LayoutReport {
+  return {
+    url: 'http://localhost:3000/',
+    timestamp: 1,
+    viewport: { width: 375, height: 812 },
+    clsTotal: 0,
+    cls: [],
+    overflow: [],
+    sticky: [],
+    stacking: [],
+    touchTargets: [],
+    contrast: [],
+    totalIssues: 0,
+    ...overrides,
+  };
+}
+
+function overflowIssue(selector: string, reactFile?: string): OverflowIssue {
+  return {
+    type: 'overflow',
+    selector,
+    overflowPx: 40,
+    direction: 'right',
+    rect: { left: 0, right: 415, width: 415 },
+    viewportWidth: 375,
+    ...(reactFile
+      ? { reactSource: { componentName: 'Hero', fileName: reactFile, lineNumber: 12, columnNumber: 3 } }
+      : {}),
+    message: `${selector} overflows the 375px viewport by +40px on the right edge.`,
+    suggestedFix: 'Constrain width, 100%: fine',
+  };
+}
+
+describe('ignoreSelectors', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    setViewport(375);
+  });
+
+  it('skips matching elements and subtrees in scanLayout and the prebuilt page evaluator', async () => {
+    const widget = document.createElement('div');
+    widget.id = 'chat-widget';
+    const inner = document.createElement('div');
+    inner.id = 'chat-inner';
+    mockRect(inner, { left: 0, top: 0, width: 600, height: 40 });
+    widget.appendChild(inner);
+    const real = document.createElement('div');
+    real.id = 'real-wide';
+    mockRect(real, { left: 0, top: 100, width: 500, height: 40 });
+    mockRect(widget, { left: 0, top: 0, width: 600, height: 40 });
+    document.body.append(widget, real);
+
+    const all = scanLayout().overflow.map((i) => i.selector);
+    expect(all).toContain('#chat-widget');
+
+    const filtered = scanLayout({ ignoreSelectors: ['#chat-widget'] }).overflow.map((i) => i.selector);
+    expect(filtered).toEqual(['#real-wide']);
+
+    const pageReport = await getBrowserPageEvaluator()({
+      overflowTolerance: 1,
+      minZIndexThreshold: 50,
+      maxDepth: 200,
+      waitForClsMs: 0,
+      ignoreSelectors: ['#chat-widget', '  '],
+    });
+    expect(pageReport.overflow.map((i) => i.selector)).toEqual(['#real-wide']);
+
+    // A later scan without the option is not affected by the previous one.
+    expect(scanLayout().overflow.map((i) => i.selector)).toContain('#chat-widget');
+  });
+
+  it('throws a descriptive error for an invalid selector', () => {
+    expect(() => scanLayout({ ignoreSelectors: ['div[('] })).toThrow(/Invalid ignore selector/);
+  });
+});
+
+describe('CLI: --viewport, --ignore, --baseline, --format github', () => {
+  let tmpDir: string;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-scan-test-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('parses custom viewports and rejects out-of-range ones', () => {
+    expect(parseViewportSpec('390x844')).toEqual({ name: '390x844', width: 390, height: 844 });
+    expect(parseViewportSpec('MOBILE')?.width).toBe(375);
+    expect(parseViewportSpec('50x50')).toBeNull();
+    expect(parseViewportSpec('20000x800')).toBeNull();
+    expect(parseViewportSpec('390 x 844')).toBeNull();
+  });
+
+  it('passes custom viewports and ignore selectors to the auditor', async () => {
+    const calls: AuditUrlOptions[] = [];
+    const auditUrl = async (options: AuditUrlOptions): Promise<AuditUrlResult> => {
+      calls.push(options);
+      return { url: options.url, passed: true, maxCls: 0.1, reports: [report()] };
+    };
+    const res = await runCliAsync(
+      [
+        'check',
+        'http://localhost:3000',
+        '--viewport',
+        '390x844,768x1024',
+        '--viewport=390x844',
+        '--ignore',
+        '#chat',
+        '--ignore=.ad-slot',
+      ],
+      { auditUrl },
+    );
+    expect(res.exitCode).toBe(0);
+    expect(calls[0]?.viewports?.map((v) => v.name)).toEqual(['390x844', '768x1024']);
+    expect(calls[0]?.ignoreSelectors).toEqual(['#chat', '.ad-slot']);
+
+    await runCliAsync(['check', 'http://localhost:3000', '--mobile', '--viewport', '1440x900'], {
+      auditUrl,
+    });
+    expect(calls[1]?.viewports?.map((v) => v.name)).toEqual(['mobile', '1440x900']);
+
+    const bad = await runCliAsync(['check', 'http://localhost:3000', '--viewport', 'huge'], {
+      auditUrl,
+    });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.output).toContain('Invalid --viewport value: huge');
+  });
+
+  it('writes a baseline, then fails only on NEW blocking findings', async () => {
+    const baselineFile = path.join(tmpDir, 'nested', 'baseline.json');
+    let current = report({ overflow: [overflowIssue('.legacy')], totalIssues: 1 });
+    const auditUrl = async (options: AuditUrlOptions): Promise<AuditUrlResult> => ({
+      url: options.url,
+      passed: false,
+      maxCls: 0.1,
+      reports: [current],
+    });
+
+    const missing = await runCliAsync(
+      ['check', 'http://localhost:3000', '--baseline', baselineFile],
+      { auditUrl },
+    );
+    expect(missing.exitCode).toBe(1);
+    expect(missing.output).toContain('baseline file not found');
+
+    const noFile = await runCliAsync(['check', 'http://localhost:3000', '--update-baseline'], {
+      auditUrl,
+    });
+    expect(noFile.exitCode).toBe(1);
+    expect(noFile.output).toContain('--update-baseline requires --baseline');
+
+    const update = await runCliAsync(
+      ['check', 'http://localhost:3000', '--baseline', baselineFile, '--update-baseline'],
+      { auditUrl },
+    );
+    expect(update.exitCode).toBe(0);
+    expect(update.diagnostics).toContain('Baseline updated');
+    expect(parseBaselineReports(JSON.parse(fs.readFileSync(baselineFile, 'utf8')))).toHaveLength(1);
+
+    // Same legacy issue => passes against the baseline even though the plain verdict fails.
+    const same = await runCliAsync(['check', 'http://localhost:3000', '--baseline', baselineFile], {
+      auditUrl,
+    });
+    expect(same.exitCode).toBe(0);
+    expect(same.output).toContain('## BASELINE');
+    expect(same.diagnostics).toContain('Baseline PASS: 0 new blocking finding(s)');
+
+    // A new overflow appears => fails.
+    current = report({
+      overflow: [overflowIssue('.legacy'), overflowIssue('.new-banner')],
+      totalIssues: 2,
+    });
+    const regressed = await runCliAsync(
+      ['check', 'http://localhost:3000', '--baseline', baselineFile],
+      { auditUrl },
+    );
+    expect(regressed.exitCode).toBe(1);
+    expect(regressed.output).toContain('.new-banner');
+    expect(regressed.diagnostics).toContain('Baseline FAIL: 1 new blocking finding(s)');
+
+    fs.writeFileSync(baselineFile, '{"not":"a report"}');
+    const corrupt = await runCliAsync(
+      ['check', 'http://localhost:3000', '--baseline', baselineFile],
+      { auditUrl },
+    );
+    expect(corrupt.exitCode).toBe(1);
+    expect(corrupt.output).toContain('not a layout-scan report');
+  });
+
+  it('emits GitHub Actions annotations with --format github', async () => {
+    const auditUrl = async (options: AuditUrlOptions): Promise<AuditUrlResult> => ({
+      url: options.url,
+      passed: false,
+      maxCls: 0.1,
+      reports: [report({ overflow: [overflowIssue('.hero')], totalIssues: 1 })],
+    });
+    const res = await runCliAsync(['check', 'http://localhost:3000', '--format', 'github'], {
+      auditUrl,
+    });
+    expect(res.exitCode).toBe(1);
+    expect(res.stream).toBe('stdout');
+    expect(res.output).toMatch(/^::error title=layout-scan overflow \(375x812\)::\.hero overflows/);
+  });
+});
+
+describe('compareWithBaseline / parseBaselineReports / formatGitHubAnnotations', () => {
+  it('ignores persisting issues, respects opt-in a11y categories, and judges unmatched viewports fully', () => {
+    const base = [report({ overflow: [overflowIssue('.legacy')] })];
+    const touch = {
+      type: 'touch-target' as const,
+      selector: '#icon',
+      width: 20,
+      height: 20,
+      minRequired: 44,
+      severity: 'error' as const,
+      message: 'm',
+      suggestedFix: 'f',
+    };
+    const current = [
+      report({ overflow: [overflowIssue('.legacy')], touchTargets: [touch] }),
+      report({ viewport: { width: 1280, height: 800 }, overflow: [overflowIssue('.desk')] }),
+    ];
+    const plain = compareWithBaseline(base, [current[0]!]);
+    expect(plain.passed).toBe(true); // new touch target is not blocking unless opted in
+    const a11y = compareWithBaseline(base, [current[0]!], { failOn: { touchTargets: true } });
+    expect(a11y).toMatchObject({ passed: false, newBlockingIssues: 1 });
+    const withDesktop = compareWithBaseline(base, current);
+    expect(withDesktop.newBlockingIssues).toBe(1);
+    expect(withDesktop.setDiff.unmatchedCurrent).toHaveLength(1);
+
+    // CLS: fails only when it both regressed and exceeds maxCls.
+    const clsEntry = {
+      type: 'cls' as const,
+      value: 0.3,
+      startTime: 10,
+      hadRecentInput: false,
+      sources: [],
+      message: 'm',
+      suggestedFix: 'f',
+    };
+    const clsBase = [report({ clsTotal: 0.28, cls: [clsEntry] })];
+    expect(compareWithBaseline(clsBase, [report({ clsTotal: 0.3, cls: [clsEntry] })]).passed).toBe(true);
+    expect(compareWithBaseline([report()], [report({ clsTotal: 0.3, cls: [clsEntry] })]).passed).toBe(false);
+  });
+
+  it('parses every JSON shape layout-scan writes', () => {
+    const r = report();
+    expect(parseBaselineReports(r)).toHaveLength(1);
+    expect(parseBaselineReports([r, r])).toHaveLength(2);
+    expect(parseBaselineReports({ url: 'x', passed: true, maxCls: 0.1, reports: [r] })).toHaveLength(1);
+    expect(() => parseBaselineReports([])).toThrow(/not a layout-scan report/);
+    expect(() => parseBaselineReports(null)).toThrow(/not a layout-scan report/);
+  });
+
+  it('escapes workflow-command data, maps repo-relative React files, orders errors first, and caps output', () => {
+    const issue = overflowIssue('.hero', '/repo/src/Hero.tsx');
+    issue.message = 'line1\nline2 100% :: done';
+    const out = formatGitHubAnnotations(
+      report({
+        overflow: [issue],
+        contrast: [
+          {
+            type: 'contrast',
+            selector: '.muted',
+            foregroundColor: '#aaaaaa',
+            backgroundColor: '#ffffff',
+            contrastRatio: 2.32,
+            requiredRatio: 4.5,
+            fontSizePx: 14,
+            isLargeText: false,
+            suggestedColor: '#767676',
+            textSample: 'x',
+            message: 'contrast',
+            suggestedFix: 'fix',
+          },
+        ],
+      }),
+      { srcRoot: '/repo' },
+    ).split('\n');
+    expect(out[0]).toBe(
+      '::error file=src/Hero.tsx,line=12,col=3,title=layout-scan overflow (375x812)::line1%0Aline2 100%25 :: done Fix: Constrain width, 100%25: fine',
+    );
+    expect(out[1]).toMatch(/^::warning title=layout-scan contrast/);
+
+    const many = report({ overflow: Array.from({ length: 5 }, (_, i) => overflowIssue(`.o${i}`)) });
+    const capped = formatGitHubAnnotations(many, { maxAnnotations: 2 }).split('\n');
+    expect(capped).toHaveLength(3);
+    expect(capped[2]).toContain('3 more finding(s) omitted');
+    // No srcRoot => absolute paths cannot be mapped onto the diff, so no file= property.
+    expect(formatGitHubAnnotations(report({ overflow: [overflowIssue('.x', '/abs/A.tsx')] }))).not.toContain('file=');
+  });
+});
+
+describe('MCP hardening and new arguments', () => {
+  const okAuditor = (calls: AuditUrlOptions[], finalUrl?: string) =>
+    async (options: AuditUrlOptions): Promise<AuditUrlResult> => {
+      calls.push(options);
+      return {
+        url: options.url,
+        passed: true,
+        maxCls: 0.1,
+        reports: [report({ url: finalUrl ?? options.url })],
+      };
+    };
+
+  it('clamps waitForClsMs, accepts WIDTHxHEIGHT viewports and ignore selectors', async () => {
+    const calls: AuditUrlOptions[] = [];
+    const res = await handleMcpMessage(
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'audit_url',
+          arguments: {
+            url: 'http://localhost:3000',
+            waitForClsMs: 1e9,
+            viewport: '390x844',
+            ignore: ['#chat', 42, '  '],
+          },
+        },
+      },
+      { auditUrl: okAuditor(calls) },
+    );
+    expect((res?.result as { isError: boolean }).isError).toBe(false);
+    expect(calls[0]?.waitForClsMs).toBe(30_000);
+    expect(calls[0]?.viewports).toEqual([{ name: '390x844', width: 390, height: 844 }]);
+    expect(calls[0]?.ignoreSelectors).toEqual(['#chat']);
+
+    const bad = await handleMcpMessage(
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'get_layout_snapshot', arguments: { url: 'http://localhost:3000', viewport: 'tiny' } },
+      },
+      { auditUrl: okAuditor(calls) },
+    );
+    expect((bad?.result as { isError: boolean }).isError).toBe(true);
+    expect(JSON.stringify(bad)).toContain('invalid viewport');
+  });
+
+  it('discards reports when the page redirected outside --allowed-hosts', async () => {
+    const calls: AuditUrlOptions[] = [];
+    const res = await handleMcpMessage(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'audit_url', arguments: { url: 'http://localhost:3000' } },
+      },
+      { auditUrl: okAuditor(calls, 'http://169.254.169.254/latest/meta-data/'), allowedHosts: ['localhost'] },
+    );
+    const text = JSON.stringify(res);
+    expect((res?.result as { isError: boolean }).isError).toBe(true);
+    expect(text).toContain('redirected to host');
+    expect(text).not.toContain('meta-data/ —');
+
+    const fileRedirect = await handleMcpMessage(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'get_layout_snapshot', arguments: { url: 'http://localhost:3000' } },
+      },
+      { auditUrl: okAuditor(calls, 'file:///etc/passwd') },
+    );
+    expect((fileRedirect?.result as { isError: boolean }).isError).toBe(true);
+
+    const sameHost = await handleMcpMessage(
+      {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'audit_url', arguments: { url: 'http://localhost:3000' } },
+      },
+      { auditUrl: okAuditor(calls, 'http://LOCALHOST:3000/login'), allowedHosts: ['localhost'] },
+    );
+    expect((sameHost?.result as { isError: boolean }).isError).toBe(false);
+  });
+
+  it('advertises read-only tool annotations', async () => {
+    const res = await handleMcpMessage({ jsonrpc: '2.0', id: 6, method: 'tools/list' });
+    const tools = (res?.result as { tools: Array<{ name: string; annotations?: Record<string, unknown> }> }).tools;
+    for (const tool of tools) {
+      expect(tool.annotations?.readOnlyHint).toBe(true);
+      expect(tool.annotations?.destructiveHint).toBe(false);
+    }
   });
 });

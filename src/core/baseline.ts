@@ -1,0 +1,108 @@
+import {
+  diffLayoutReportsByViewport,
+  type DiffLayoutReportsOptions,
+  type LayoutReportSetDiff,
+} from './diff';
+import { countBlockingIssues, type LayoutVerdictOptions } from './verdict';
+import type { LayoutReport } from '../types';
+
+/**
+ * Options for `compareWithBaseline`: the CI verdict thresholds plus diff tuning.
+ */
+export interface BaselineCompareOptions extends LayoutVerdictOptions, DiffLayoutReportsOptions {}
+
+/**
+ * Result of `compareWithBaseline`.
+ */
+export interface BaselineVerdict {
+  /** `true` when no NEW blocking finding (per `failOn` / `maxCls`) appeared versus the baseline. */
+  passed: boolean;
+  /** Number of new findings that would fail the gate (known baseline issues are not counted). */
+  newBlockingIssues: number;
+  /** Full per-viewport diff (added / resolved / unchanged per category). */
+  setDiff: LayoutReportSetDiff;
+}
+
+function isReportLike(value: unknown): value is LayoutReport {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Partial<LayoutReport>;
+  return (
+    typeof r.viewport === 'object' &&
+    r.viewport !== null &&
+    typeof r.viewport.width === 'number' &&
+    typeof r.viewport.height === 'number' &&
+    Array.isArray(r.overflow) &&
+    Array.isArray(r.sticky) &&
+    Array.isArray(r.stacking) &&
+    Array.isArray(r.cls) &&
+    typeof r.clsTotal === 'number'
+  );
+}
+
+/**
+ * Extracts `LayoutReport[]` from any JSON shape layout-scan writes: a single report
+ * (`check --mobile --format json`), an `AuditUrlResult` (`{ reports: [...] }`, the multi-viewport
+ * `--format json` output), or a plain array of reports. Throws a descriptive error otherwise.
+ */
+export function parseBaselineReports(json: unknown): LayoutReport[] {
+  const candidates: unknown[] = Array.isArray(json)
+    ? json
+    : json && typeof json === 'object' && Array.isArray((json as { reports?: unknown }).reports)
+      ? (json as { reports: unknown[] }).reports
+      : [json];
+  if (candidates.length === 0 || !candidates.every(isReportLike)) {
+    throw new Error(
+      '[layout-scan] Baseline is not a layout-scan report. Create it with `layout-scan check <url> --format json --output <file>` (or --update-baseline).',
+    );
+  }
+  return candidates as LayoutReport[];
+}
+
+/**
+ * Compares current reports with a saved baseline (paired by viewport size) and returns a CI
+ * verdict that fails only on NEW blocking findings — so a legacy page can adopt layout-scan
+ * without fixing every existing issue first. Persisting issues are tolerated; CLS fails only
+ * when it both exceeds `maxCls` and regressed by `clsRegressionThreshold` (default `0.05`).
+ * Viewports with no baseline counterpart are judged on all of their findings.
+ *
+ * @example
+ * ```ts
+ * const baseline = parseBaselineReports(JSON.parse(fs.readFileSync('layout-baseline.json', 'utf8')));
+ * const { passed, setDiff } = compareWithBaseline(baseline, [report]);
+ * if (!passed) throw new Error(setDiff.diffs.map((d) => formatDiffForAgent(d.diff)).join('\n'));
+ * ```
+ */
+export function compareWithBaseline(
+  baselines: readonly LayoutReport[],
+  currents: readonly LayoutReport[],
+  options: BaselineCompareOptions = {},
+): BaselineVerdict {
+  const setDiff = diffLayoutReportsByViewport(baselines, currents, options);
+  const verdict: LayoutVerdictOptions = { maxCls: options.maxCls, failOn: options.failOn };
+  let newBlockingIssues = 0;
+
+  for (const { diff } of setDiff.diffs) {
+    const current = currents.find(
+      (r) =>
+        r.viewport.width === diff.currentViewport.width &&
+        r.viewport.height === diff.currentViewport.height,
+    );
+    if (!current) continue;
+    const onlyNew: LayoutReport = {
+      ...current,
+      overflow: diff.overflow.added,
+      sticky: diff.sticky.added,
+      stacking: diff.stacking.added,
+      touchTargets: diff.touchTargets.added,
+      contrast: diff.contrast.added,
+      cls: diff.clsRegressed ? current.cls : [],
+      clsTotal: diff.clsRegressed ? current.clsTotal : 0,
+    };
+    newBlockingIssues += countBlockingIssues(onlyNew, verdict);
+  }
+  for (const report of setDiff.unmatchedCurrent) {
+    newBlockingIssues += countBlockingIssues(report, verdict);
+  }
+
+  return { passed: newBlockingIssues === 0, newBlockingIssues, setDiff };
+}

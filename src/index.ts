@@ -15,6 +15,16 @@ import {
   type LayoutReportDiff,
   type LayoutReportSetDiff,
 } from './core/diff';
+import {
+  compareWithBaseline,
+  parseBaselineReports,
+  type BaselineCompareOptions,
+  type BaselineVerdict,
+} from './core/baseline';
+import {
+  formatGitHubAnnotations,
+  type GitHubAnnotationsOptions,
+} from './core/github-annotations';
 import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
 import {
   formatSarif,
@@ -198,6 +208,7 @@ export function stopLayoutScan(): void {
 }
 
 export {
+  compareWithBaseline,
   countBlockingIssues,
   isLayoutReportFailing,
   computeClsScore,
@@ -213,6 +224,7 @@ export {
   formatAgentSnapshot,
   formatDiffForAgent,
   formatForAgent,
+  formatGitHubAnnotations,
   formatGitHubPrComment,
   formatSarif,
   getSelectorPath,
@@ -221,6 +233,7 @@ export {
   isIgnoredElement,
   isVisibleElement,
   observeLayoutShifts,
+  parseBaselineReports,
 };
 
 export type {
@@ -228,9 +241,12 @@ export type {
   AgentSnapshotCategory,
   AgentSnapshotIssueItem,
   AgentSnapshotOptions,
+  BaselineCompareOptions,
+  BaselineVerdict,
   DiffCategoryResult,
   DiffLayoutReportsOptions,
   FormatSarifOptions,
+  GitHubAnnotationsOptions,
   GitHubPrCommentOptions,
   LayoutReportDiff,
   LayoutReportSetDiff,

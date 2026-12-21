@@ -28,6 +28,8 @@ export interface PageAuditInput {
   checkTouchTargets?: boolean;
   checkContrast?: boolean;
   minTouchTargetPx?: number;
+  /** Extra CSS selectors whose matching elements (and subtrees) are skipped, like `data-layout-scan-ignore`. */
+  ignoreSelectors?: string[];
 }
 
 export interface DetailedStackingDiagnosis {
@@ -207,6 +209,40 @@ export function createLayoutEngine() {
     return getShadowHost(el.parentNode);
   };
 
+  // Combined `ignoreSelectors` for the scan currently running (set by `withIgnoreSelectors`).
+  let activeIgnoreSelector: string | null = null;
+
+  /**
+   * Validates and joins user-supplied ignore selectors. Throws a descriptive error for invalid
+   * selectors instead of silently ignoring them (a typo would otherwise hide nothing).
+   */
+  const compileIgnoreSelectors = (selectors: readonly string[] | undefined): string | null => {
+    if (!Array.isArray(selectors)) return null;
+    const cleaned = selectors
+      .filter((sel): sel is string => typeof sel === 'string')
+      .map((sel) => sel.trim())
+      .filter(Boolean);
+    if (cleaned.length === 0) return null;
+    for (const sel of cleaned) {
+      try {
+        document.createDocumentFragment().querySelector(sel);
+      } catch {
+        throw new Error(`[layout-scan] Invalid ignore selector: ${JSON.stringify(sel)}`);
+      }
+    }
+    return cleaned.join(', ');
+  };
+
+  const withIgnoreSelectors = <T>(selectors: readonly string[] | undefined, run: () => T): T => {
+    const previous = activeIgnoreSelector;
+    activeIgnoreSelector = compileIgnoreSelectors(selectors) ?? previous;
+    try {
+      return run();
+    } finally {
+      activeIgnoreSelector = previous;
+    }
+  };
+
   const isIgnoredElement = (el: Element | null | undefined): boolean => {
     if (!el) return true;
     if (IGNORED_TAGS.has(el.tagName.toUpperCase())) return true;
@@ -215,6 +251,13 @@ export function createLayoutEngine() {
     while (node && hops < 32) {
       if (typeof node.closest === 'function' && node.closest('[data-layout-scan-ignore]')) {
         return true;
+      }
+      if (activeIgnoreSelector && typeof node.closest === 'function') {
+        try {
+          if (node.closest(activeIgnoreSelector)) return true;
+        } catch {
+          // Validated up front; ignore engines that reject a selector at match time.
+        }
       }
       const rootNode: Node | null =
         typeof node.getRootNode === 'function' ? node.getRootNode() : null;
@@ -2274,6 +2317,19 @@ export function createLayoutEngine() {
     includeRefs = true,
   ): LayoutReport => {
     if (!isBrowser()) {
+      return scanLayoutSyncInner(options, clsHistory, includeRefs);
+    }
+    return withIgnoreSelectors(options.ignoreSelectors, () =>
+      scanLayoutSyncInner(options, clsHistory, includeRefs),
+    );
+  };
+
+  const scanLayoutSyncInner = (
+    options: LayoutScanOptions,
+    clsHistory: ClsIssue[],
+    includeRefs: boolean,
+  ): LayoutReport => {
+    if (!isBrowser()) {
       return {
         url: 'ssr',
         timestamp: Date.now(),
@@ -2524,6 +2580,8 @@ export function createLayoutEngine() {
     if (!isBrowser()) {
       return scanLayoutSync({}, [], false);
     }
+    // Fail fast on invalid ignore selectors before waiting for CLS.
+    compileIgnoreSelectors(input.ignoreSelectors);
 
     const collectedRaw: RawLayoutShiftEntry[] = [];
     const seenEntries = new Set<object>();
@@ -2607,10 +2665,12 @@ export function createLayoutEngine() {
 
     const clsCtx = createScanContext();
     const clsIssues: ClsIssue[] = [];
-    for (const entry of collectedRaw) {
-      const formatted = formatClsEntry(entry, clsCtx, false);
-      if (formatted) clsIssues.push(formatted);
-    }
+    withIgnoreSelectors(input.ignoreSelectors, () => {
+      for (const entry of collectedRaw) {
+        const formatted = formatClsEntry(entry, clsCtx, false);
+        if (formatted) clsIssues.push(formatted);
+      }
+    });
 
     return scanLayoutSync(
       {
@@ -2620,6 +2680,7 @@ export function createLayoutEngine() {
         checkTouchTargets: input.checkTouchTargets,
         checkContrast: input.checkContrast,
         minTouchTargetPx: input.minTouchTargetPx,
+        ...(Array.isArray(input.ignoreSelectors) ? { ignoreSelectors: input.ignoreSelectors } : {}),
       },
       clsIssues,
       false,

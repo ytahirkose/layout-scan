@@ -80,6 +80,9 @@ export function toPageAuditInput(options: PlaywrightAuditOptions = {}): PageAudi
     ...(options.minTouchTargetPx !== undefined
       ? { minTouchTargetPx: options.minTouchTargetPx }
       : {}),
+    ...(Array.isArray(options.ignoreSelectors) && options.ignoreSelectors.length > 0
+      ? { ignoreSelectors: [...options.ignoreSelectors] }
+      : {}),
   };
 }
 

@@ -342,6 +342,13 @@ export interface LayoutScanOptions {
   checkContrast?: boolean;
   /** Explicit minimum touch target dimension in CSS pixels (default: `44` on viewports `<= 1024px`, `24` otherwise). */
   minTouchTargetPx?: number;
+  /**
+   * Extra CSS selectors to exclude from every detector (matching elements and their subtrees are
+   * skipped, exactly like the `data-layout-scan-ignore` attribute). Useful for third-party
+   * widgets, ads, or known issues you cannot fix yet. Invalid selectors throw a descriptive error.
+   * @example ['#intercom-container', '.cookie-banner', '[data-testid="ad-slot"]']
+   */
+  ignoreSelectors?: string[];
   /** Whether `startLayoutScan` mounts the Shadow DOM diagnostic HUD. Defaults to `true`. */
   overlay?: boolean;
   /** Whether `startLayoutScan` observes CLS layout shifts via `PerformanceObserver`. Defaults to `true`. */
@@ -368,6 +375,13 @@ export interface PlaywrightAuditOptions {
   checkContrast?: boolean;
   /** Explicit minimum touch target dimension in CSS pixels (default: `44` on viewports `<= 1024px`, `24` otherwise). */
   minTouchTargetPx?: number;
+  /**
+   * Extra CSS selectors to exclude from every detector (matching elements and their subtrees are
+   * skipped, exactly like the `data-layout-scan-ignore` attribute). Useful for third-party
+   * widgets, ads, or known issues you cannot fix yet. Invalid selectors throw a descriptive error.
+   * @example ['#intercom-container', '.cookie-banner', '[data-testid="ad-slot"]']
+   */
+  ignoreSelectors?: string[];
   /**
    * Maximum allowed CLS total before `expectNoLayoutBugs` fails. Defaults to `0.1`.
    * `auditPageLayout` never throws; use `isLayoutReportFailing(report, { maxCls })` to get a verdict.

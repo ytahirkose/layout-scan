@@ -6,6 +6,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { formatForAgent } from './core/agent-format';
 import { formatAgentSnapshot } from './core/agent-snapshot';
+import { compareWithBaseline, parseBaselineReports } from './core/baseline';
+import { formatDiffForAgent } from './core/diff';
+import { formatGitHubAnnotations } from './core/github-annotations';
 import {
   DEFAULT_PAGE_AUDIT_MAX_DEPTH,
   evaluatePageWithPageLike,
@@ -24,7 +27,8 @@ import { captureAnnotatedScreenshot } from './playwright';
 import type { LayoutReport, PageLike } from './types';
 
 export interface ViewportSpec {
-  name: 'mobile' | 'desktop';
+  /** `'mobile'` (375x812), `'desktop'` (1280x800), or a custom `'<width>x<height>'` label. */
+  name: 'mobile' | 'desktop' | `${number}x${number}`;
   width: number;
   height: number;
 }
@@ -40,6 +44,8 @@ export interface AuditUrlOptions {
   screenshotPath?: string;
   /** Opt in to failing on WCAG touch-target and color-contrast findings. Defaults to `false`. */
   checkA11y?: boolean;
+  /** Extra CSS selectors excluded from every detector (like `data-layout-scan-ignore`). */
+  ignoreSelectors?: string[];
 }
 
 export interface AuditUrlResult {
@@ -101,12 +107,43 @@ export interface McpServerDeps {
 const MOBILE_VIEWPORT: ViewportSpec = { name: 'mobile', width: 375, height: 812 };
 const DESKTOP_VIEWPORT: ViewportSpec = { name: 'desktop', width: 1280, height: 800 };
 
+/** Upper bound for MCP-supplied `waitForClsMs`, so one tool call cannot hang the server. */
+const MAX_MCP_WAIT_FOR_CLS_MS = 30_000;
+const MIN_VIEWPORT_PX = 100;
+const MAX_VIEWPORT_PX = 10_000;
+
+/**
+ * Parses a viewport token: `mobile`, `desktop`, or `<width>x<height>` (e.g. `390x844`).
+ * Returns `null` for anything else (including sizes outside 100..10000px).
+ */
+export function parseViewportSpec(raw: string): ViewportSpec | null {
+  const token = raw.trim().toLowerCase();
+  if (token === 'mobile') return MOBILE_VIEWPORT;
+  if (token === 'desktop') return DESKTOP_VIEWPORT;
+  const match = /^(\d{3,5})x(\d{3,5})$/.exec(token);
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (
+    width < MIN_VIEWPORT_PX ||
+    height < MIN_VIEWPORT_PX ||
+    width > MAX_VIEWPORT_PX ||
+    height > MAX_VIEWPORT_PX
+  ) {
+    return null;
+  }
+  return { name: `${width}x${height}`, width, height };
+}
+
 const SUPPORTED_MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
 const HELP_TEXT = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
 
 Usage:
-  npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--check-a11y] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+  npx layout-scan check <url> [--mobile] [--desktop] [--viewport 390x844] [--max-cls 0.1] [--check-a11y]
+                       [--ignore <selector>] [--baseline <file> [--update-baseline]]
+                       [--format agent|json|pr-comment|sarif|github] [--output <file>]
+                       [--screenshot <path>] [--screenshot-url <url>]
   npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
   npx layout-scan [options]
 
@@ -117,10 +154,16 @@ Commands:
 Check Options:
   --mobile             Audit mobile viewport (375x812)
   --desktop            Audit desktop viewport (1280x800)
+  --viewport <WxH>     Audit a custom viewport, e.g. 390x844 (repeatable or comma-separated;
+                       also accepts mobile/desktop). Default: mobile + desktop
   --max-cls <n>        Maximum allowed CLS session score (default: 0.1)
   --wait-cls <ms>      Wait duration after load to observe CLS shifts (default: 250)
   --check-a11y         Fail on WCAG 2.2 touch-target (<24px/<44px) and color-contrast (<4.5:1/<3:1) findings
-  --format <fmt>       Output format: agent (default), json, pr-comment, or sarif
+  --ignore <selector>  Skip elements matching a CSS selector (repeatable), e.g. --ignore "#chat-widget"
+  --baseline <file>    Compare with a saved JSON report and fail only on NEW blocking findings
+  --update-baseline    Write the current result to --baseline <file> and exit 0
+  --format <fmt>       Output format: agent (default), json, pr-comment, sarif, or github
+                       (GitHub Actions ::error/::warning annotations)
   --json               Emit machine-readable JSON output
   --pr-comment         Emit GitHub Pull Request Markdown summary comment
   --output <file>      Write the report to <file> instead of stdout (exit code unchanged)
@@ -129,7 +172,8 @@ Check Options:
                        mentioned as an artifact name instead of a broken image embed)
 
   The report is always written to stdout (or --output); errors go to stderr. Exit code is 1
-  when layout bugs are found, so use \`... > report.sarif || STATUS=$?\` under \`bash -e\`.
+  when layout bugs are found (or, with --baseline, when NEW ones appear) and also on usage or
+  runtime errors, so use \`... > report.sarif || STATUS=$?\` under \`bash -e\`.
 
 MCP Options:
   --allow-file-urls    Allow file:// URLs in audit_url (default: http/https only)
@@ -787,6 +831,9 @@ export async function auditUrlWithBrowser(
     minZIndexThreshold: options.minZIndexThreshold ?? 50,
     maxDepth: options.maxDepth ?? DEFAULT_PAGE_AUDIT_MAX_DEPTH,
     waitForClsMs: options.waitForClsMs ?? 250,
+    ...(options.ignoreSelectors && options.ignoreSelectors.length > 0
+      ? { ignoreSelectors: [...options.ignoreSelectors] }
+      : {}),
   };
 
   let reports: LayoutReport[] | null = null;
@@ -859,7 +906,7 @@ export async function auditUrlWithBrowser(
   return { url, passed, maxCls, reports };
 }
 
-export type CheckOutputFormat = 'agent' | 'json' | 'pr-comment' | 'sarif';
+export type CheckOutputFormat = 'agent' | 'json' | 'pr-comment' | 'sarif' | 'github';
 
 function parseCheckArgs(argv: string[]):
   | {
@@ -875,6 +922,9 @@ function parseCheckArgs(argv: string[]):
       screenshotPath?: string;
       screenshotUrl?: string;
       outputPath?: string;
+      ignoreSelectors: string[];
+      baselinePath?: string;
+      updateBaseline: boolean;
     }
   | { ok: false; error: string } {
   let url: string | undefined;
@@ -889,6 +939,10 @@ function parseCheckArgs(argv: string[]):
   let screenshotPath: string | undefined;
   let screenshotUrl: string | undefined;
   let outputPath: string | undefined;
+  const customViewports: ViewportSpec[] = [];
+  const ignoreSelectors: string[] = [];
+  let baselinePath: string | undefined;
+  let updateBaseline = false;
 
   const readValue = (
     arg: string,
@@ -929,11 +983,12 @@ function parseCheckArgs(argv: string[]):
         normalized !== 'agent' &&
         normalized !== 'json' &&
         normalized !== 'pr-comment' &&
-        normalized !== 'sarif'
+        normalized !== 'sarif' &&
+        normalized !== 'github'
       ) {
         return {
           ok: false,
-          error: `Invalid --format value: ${String(raw ?? '')} (expected agent, json, pr-comment, or sarif)`,
+          error: `Invalid --format value: ${String(raw ?? '')} (expected agent, json, pr-comment, sarif, or github)`,
         };
       }
       format = normalized;
@@ -975,6 +1030,41 @@ function parseCheckArgs(argv: string[]):
         return { ok: false, error: `Invalid --wait-cls value: ${String(raw ?? '')}` };
       }
       waitForClsMs = num;
+    } else if (arg === '--viewport' || arg.startsWith('--viewport=')) {
+      const { value, nextIndex } = readValue(arg, '--viewport', i);
+      i = nextIndex;
+      const tokens = (value ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+      if (tokens.length === 0) {
+        return { ok: false, error: 'Missing value for --viewport (e.g. --viewport 390x844).' };
+      }
+      for (const token of tokens) {
+        const spec = parseViewportSpec(token);
+        if (!spec) {
+          return {
+            ok: false,
+            error: `Invalid --viewport value: ${token} (expected <width>x<height> between 100 and 10000px, mobile, or desktop)`,
+          };
+        }
+        if (!customViewports.some((v) => v.width === spec.width && v.height === spec.height)) {
+          customViewports.push(spec);
+        }
+      }
+    } else if (arg === '--ignore' || arg.startsWith('--ignore=')) {
+      const { value, nextIndex } = readValue(arg, '--ignore', i);
+      i = nextIndex;
+      if (!value || !value.trim()) {
+        return { ok: false, error: 'Missing CSS selector for --ignore.' };
+      }
+      ignoreSelectors.push(value.trim());
+    } else if (arg === '--baseline' || arg.startsWith('--baseline=')) {
+      const { value, nextIndex } = readValue(arg, '--baseline', i);
+      i = nextIndex;
+      if (!value || !value.trim()) {
+        return { ok: false, error: 'Missing file path for --baseline.' };
+      }
+      baselinePath = value.trim();
+    } else if (arg === '--update-baseline') {
+      updateBaseline = true;
     } else if (arg.startsWith('-')) {
       return { ok: false, error: `Unknown check option: ${arg}` };
     } else if (!url) {
@@ -988,8 +1078,20 @@ function parseCheckArgs(argv: string[]):
     return { ok: false, error: 'Missing target URL. Usage: layout-scan check <url>' };
   }
 
+  if (updateBaseline && !baselinePath) {
+    return { ok: false, error: '--update-baseline requires --baseline <file>.' };
+  }
+
   const viewports: ViewportSpec[] = [];
-  if (mobile && !desktop) {
+  if (customViewports.length > 0) {
+    if (mobile) viewports.push(MOBILE_VIEWPORT);
+    if (desktop) viewports.push(DESKTOP_VIEWPORT);
+    for (const spec of customViewports) {
+      if (!viewports.some((v) => v.width === spec.width && v.height === spec.height)) {
+        viewports.push(spec);
+      }
+    }
+  } else if (mobile && !desktop) {
     viewports.push(MOBILE_VIEWPORT);
   } else if (desktop && !mobile) {
     viewports.push(DESKTOP_VIEWPORT);
@@ -1010,6 +1112,9 @@ function parseCheckArgs(argv: string[]):
     screenshotPath,
     screenshotUrl,
     outputPath,
+    ignoreSelectors,
+    baselinePath,
+    updateBaseline,
   };
 }
 
@@ -1069,14 +1174,72 @@ export async function runCliAsync(
         waitForClsMs: parsed.waitForClsMs,
         screenshotPath: parsed.screenshotPath,
         ...(parsed.checkA11y ? { checkA11y: true } : {}),
+        ...(parsed.ignoreSelectors.length > 0 ? { ignoreSelectors: parsed.ignoreSelectors } : {}),
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
     }
 
+    const failOn = parsed.checkA11y ? { touchTargets: true, contrast: true } : {};
+    let passed = result.passed;
+    let baselineSection = '';
+    let baselineDiagnostics = '';
+
+    if (parsed.baselinePath) {
+      const baselineFile = path.resolve(parsed.baselinePath);
+      if (parsed.updateBaseline) {
+        try {
+          fs.mkdirSync(path.dirname(baselineFile), { recursive: true });
+          fs.writeFileSync(baselineFile, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          return {
+            exitCode: 1,
+            output: `[layout-scan] Error: failed to write --baseline file: ${msg}\n`,
+            stream: 'stderr',
+          };
+        }
+        passed = true;
+        baselineDiagnostics = `[layout-scan] Baseline updated: ${parsed.baselinePath} (${result.reports.length} viewport report(s)).\n`;
+      } else {
+        let baselineReports: LayoutReport[];
+        try {
+          baselineReports = parseBaselineReports(
+            JSON.parse(fs.readFileSync(baselineFile, 'utf8')) as unknown,
+          );
+        } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          const msg =
+            code === 'ENOENT'
+              ? `baseline file not found: ${parsed.baselinePath}. Create it first with --baseline ${parsed.baselinePath} --update-baseline.`
+              : `failed to read --baseline file: ${error instanceof Error ? error.message : String(error)}`;
+          return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
+        }
+        const comparison = compareWithBaseline(baselineReports, result.reports, {
+          maxCls: result.maxCls,
+          failOn,
+        });
+        passed = comparison.passed;
+        const parts = comparison.setDiff.diffs.map((d) => formatDiffForAgent(d.diff));
+        for (const report of comparison.setDiff.unmatchedCurrent) {
+          parts.push(
+            `[layout-scan diff] ${report.viewport.width}x${report.viewport.height} has no baseline counterpart; all of its findings count.`,
+          );
+        }
+        baselineSection = `\n## BASELINE (${parsed.baselinePath})\n${parts.join('\n\n')}\n`;
+        baselineDiagnostics = `[layout-scan] Baseline ${comparison.passed ? 'PASS' : 'FAIL'}: ${comparison.newBlockingIssues} new blocking finding(s) vs ${parsed.baselinePath}.\n`;
+      }
+    }
+
     const output =
-      parsed.format === 'sarif'
+      parsed.format === 'github'
+        ? `${formatGitHubAnnotations(result.reports, {
+            maxCls: result.maxCls,
+            failOn,
+            srcRoot: process.cwd(),
+          })}\n`
+        : parsed.format === 'sarif'
         ? `${JSON.stringify(formatSarif(result.reports, { srcRoot: process.cwd() }), null, 2)}\n`
         : parsed.format === 'pr-comment' || parsed.prComment
           ? `${formatGitHubPrComment(result.reports, {
@@ -1095,9 +1258,9 @@ export async function runCliAsync(
                 null,
                 2,
               )}\n`
-            : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n`;
+            : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n${baselineSection}`;
 
-    const exitCode = result.passed ? 0 : 1;
+    const exitCode = passed ? 0 : 1;
 
     if (parsed.outputPath) {
       try {
@@ -1116,11 +1279,16 @@ export async function runCliAsync(
         exitCode,
         output: '',
         stream: 'stdout',
-        diagnostics: `[layout-scan] ${result.passed ? 'PASS' : 'FAIL'} — report written to ${parsed.outputPath}\n`,
+        diagnostics: `${baselineDiagnostics}[layout-scan] ${passed ? 'PASS' : 'FAIL'} — report written to ${parsed.outputPath}\n`,
       };
     }
 
-    return { exitCode, output, stream: 'stdout' };
+    return {
+      exitCode,
+      output,
+      stream: 'stdout',
+      ...(baselineDiagnostics ? { diagnostics: baselineDiagnostics } : {}),
+    };
   }
 
   return runCli(argv);
@@ -1129,6 +1297,14 @@ export async function runCliAsync(
 const MCP_TOOLS = [
   {
     name: 'audit_url',
+    title: 'Audit URL for CSS layout bugs',
+    annotations: {
+      title: 'Audit URL for CSS layout bugs',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     description:
       'Audits a web page URL for CSS layout bugs (trapped z-index stacking contexts, broken position: sticky, horizontal overflow, Core Web Vitals CLS, plus WCAG 2.2 touch-target sizes and color contrast) at mobile (375x812) and/or desktop (1280x800) viewports, returning exact root causes and minimal CSS fixes.',
     inputSchema: {
@@ -1141,9 +1317,17 @@ const MCP_TOOLS = [
         },
         viewport: {
           type: 'string',
-          enum: ['mobile', 'desktop', 'both'],
           default: 'both',
-          description: 'Viewport preset to audit: mobile (375x812), desktop (1280x800), or both.',
+          pattern: '^(mobile|desktop|both|\\d{3,5}x\\d{3,5})$',
+          description:
+            'Viewport to audit: mobile (375x812), desktop (1280x800), both (default), or a custom WIDTHxHEIGHT such as 390x844.',
+        },
+        ignore: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: 50,
+          description:
+            'CSS selectors to exclude from every detector (e.g. third-party chat widgets or ads), like the data-layout-scan-ignore attribute.',
         },
         maxCls: {
           type: 'number',
@@ -1153,7 +1337,9 @@ const MCP_TOOLS = [
         waitForClsMs: {
           type: 'number',
           default: 250,
-          description: 'Milliseconds to wait after load to collect async layout shifts.',
+          minimum: 0,
+          maximum: 30000,
+          description: 'Milliseconds to wait after load to collect async layout shifts (capped at 30000).',
         },
         checkA11y: {
           type: 'boolean',
@@ -1167,6 +1353,14 @@ const MCP_TOOLS = [
   },
   {
     name: 'get_layout_snapshot',
+    title: 'Token-efficient layout snapshot',
+    annotations: {
+      title: 'Token-efficient layout snapshot',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     description:
       'Returns a token-efficient layout snapshot for a web page URL optimized for LLM context budgets (severity counts, top issues per category with selector, concise fix, and React file:line; omits raw bounding rects unless includeRects is true).',
     inputSchema: {
@@ -1179,9 +1373,17 @@ const MCP_TOOLS = [
         },
         viewport: {
           type: 'string',
-          enum: ['mobile', 'desktop', 'both'],
           default: 'both',
-          description: 'Viewport preset to audit: mobile (375x812), desktop (1280x800), or both.',
+          pattern: '^(mobile|desktop|both|\\d{3,5}x\\d{3,5})$',
+          description:
+            'Viewport to audit: mobile (375x812), desktop (1280x800), both (default), or a custom WIDTHxHEIGHT such as 390x844.',
+        },
+        ignore: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: 50,
+          description:
+            'CSS selectors to exclude from every detector (e.g. third-party chat widgets or ads), like the data-layout-scan-ignore attribute.',
         },
         maxCls: {
           type: 'number',
@@ -1191,7 +1393,9 @@ const MCP_TOOLS = [
         waitForClsMs: {
           type: 'number',
           default: 250,
-          description: 'Milliseconds to wait after load to collect async layout shifts.',
+          minimum: 0,
+          maximum: 30000,
+          description: 'Milliseconds to wait after load to collect async layout shifts (capped at 30000).',
         },
         maxPerCategory: {
           type: 'number',
@@ -1221,6 +1425,14 @@ const MCP_TOOLS = [
   },
   {
     name: 'get_ci_guard',
+    title: 'Generate CI guard / setup snippet',
+    annotations: {
+      title: 'Generate CI guard / setup snippet',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     description:
       'Generates a ready-to-use Playwright layout regression test (`expectNoLayoutBugs`), React/browser dev HUD setup snippet, or AI agent CSS debugging prompt.',
     inputSchema: {
@@ -1286,6 +1498,38 @@ function checkMcpUrlPolicy(rawUrl: string, deps: McpServerDeps): string | null {
     const allowed = policy.allowedHosts.some((h) => h.replace(/^\[|\]$/g, '') === host);
     if (!allowed) {
       return `Host "${parsed.hostname}" is not in the MCP allowlist (${policy.allowedHosts.join(', ')}).`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Re-checks the URL each report actually ended on (after HTTP / JS redirects) against the host
+ * allowlist and `file://` policy, so `--allowed-hosts localhost` cannot be bypassed by a page
+ * that redirects elsewhere. Returns an error string for the first violation, else `null`.
+ */
+function checkMcpFinalUrls(reports: LayoutReport[], deps: McpServerDeps): string | null {
+  const policy = resolveMcpPolicy(deps);
+  for (const report of reports) {
+    const finalUrl = typeof report.url === 'string' ? report.url : '';
+    if (!finalUrl || finalUrl === 'about:blank') continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(finalUrl);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol === 'file:' && !policy.allowFileUrls) {
+      return `the page navigated to a file:// URL (${finalUrl}), which the MCP policy forbids.`;
+    }
+    if (
+      policy.allowedHosts.length > 0 &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+    ) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (!policy.allowedHosts.some((h) => h.replace(/^\[|\]$/g, '') === host)) {
+        return `the page redirected to host "${parsed.hostname}", which is not in the MCP allowlist (${policy.allowedHosts.join(', ')}); the report was discarded.`;
+      }
     }
   }
   return null;
@@ -1423,13 +1667,36 @@ export async function handleMcpMessage(
       }
 
       const viewportPreset =
-        typeof args.viewport === 'string' ? args.viewport : 'both';
-      const viewports: ViewportSpec[] =
-        viewportPreset === 'mobile'
-          ? [MOBILE_VIEWPORT]
-          : viewportPreset === 'desktop'
-            ? [DESKTOP_VIEWPORT]
-            : [MOBILE_VIEWPORT, DESKTOP_VIEWPORT];
+        typeof args.viewport === 'string' ? args.viewport.trim().toLowerCase() : 'both';
+      let viewports: ViewportSpec[];
+      if (viewportPreset === 'both' || viewportPreset === '') {
+        viewports = [MOBILE_VIEWPORT, DESKTOP_VIEWPORT];
+      } else {
+        const spec = parseViewportSpec(viewportPreset);
+        if (!spec) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `${toolName} rejected: invalid viewport "${String(args.viewport)}". Use mobile, desktop, both, or WIDTHxHEIGHT (100-10000px), e.g. 390x844.`,
+                },
+              ],
+            },
+          };
+        }
+        viewports = [spec];
+      }
+
+      const ignoreSelectors = Array.isArray(args.ignore)
+        ? args.ignore
+            .filter((sel): sel is string => typeof sel === 'string' && sel.trim().length > 0)
+            .map((sel) => sel.trim())
+            .slice(0, 50)
+        : [];
 
       const maxCls =
         typeof args.maxCls === 'number' && Number.isFinite(args.maxCls) && args.maxCls >= 0
@@ -1439,7 +1706,7 @@ export async function handleMcpMessage(
         typeof args.waitForClsMs === 'number' &&
         Number.isFinite(args.waitForClsMs) &&
         args.waitForClsMs >= 0
-          ? args.waitForClsMs
+          ? Math.min(args.waitForClsMs, MAX_MCP_WAIT_FOR_CLS_MS)
           : 250;
       const checkA11y = args.checkA11y === true;
 
@@ -1451,7 +1718,20 @@ export async function handleMcpMessage(
           maxCls,
           waitForClsMs,
           ...(checkA11y ? { checkA11y: true } : {}),
+          ...(ignoreSelectors.length > 0 ? { ignoreSelectors } : {}),
         });
+
+        const finalUrlError = checkMcpFinalUrls(result.reports, deps);
+        if (finalUrlError) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `${toolName} rejected: ${finalUrlError}` }],
+            },
+          };
+        }
 
         if (toolName === 'get_layout_snapshot') {
           const snapshotFormat = args.format === 'json' ? 'json' : 'text';

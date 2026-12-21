@@ -1,4 +1,14 @@
 import { formatForAgent } from './core/agent-format';
+import {
+  compareWithBaseline,
+  parseBaselineReports,
+  type BaselineCompareOptions,
+  type BaselineVerdict,
+} from './core/baseline';
+import {
+  formatGitHubAnnotations,
+  type GitHubAnnotationsOptions,
+} from './core/github-annotations';
 import { evaluatePageWithPageLike } from './core/page-audit';
 import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
 import {
@@ -106,8 +116,21 @@ export async function captureAnnotatedScreenshot(
   }
 }
 
-export { countBlockingIssues, formatGitHubPrComment, isLayoutReportFailing };
-export type { GitHubPrCommentOptions, LayoutVerdictOptions };
+export {
+  compareWithBaseline,
+  countBlockingIssues,
+  formatGitHubAnnotations,
+  formatGitHubPrComment,
+  isLayoutReportFailing,
+  parseBaselineReports,
+};
+export type {
+  BaselineCompareOptions,
+  BaselineVerdict,
+  GitHubAnnotationsOptions,
+  GitHubPrCommentOptions,
+  LayoutVerdictOptions,
+};
 export type {
   LayoutReport,
   PageLike,
