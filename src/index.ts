@@ -46,7 +46,11 @@ import {
   isVisibleElement,
 } from './core/dom';
 import { layoutEngine } from './core/engine';
-import { computeClsScore, observeLayoutShifts } from './detectors/cls';
+import {
+  computeClsScore,
+  observeLayoutShifts,
+  type ObserveLayoutShiftsOptions,
+} from './detectors/cls';
 import { findLowContrastElements } from './detectors/contrast';
 import { findOverflowElements } from './detectors/overflow';
 import {
@@ -66,11 +70,46 @@ import type { ClsIssue, LayoutReport, LayoutScanOptions } from './types';
 
 let activeCleanup: (() => void) | null = null;
 
+/** Most recent live CLS shifts kept by `startLayoutScan` (older ones only count toward `clsTotal`). */
+const MAX_LIVE_CLS_ENTRIES = 200;
+
 function buildReport(
   options: LayoutScanOptions,
   clsHistory: ClsIssue[],
+  clsTotalOverride?: number,
 ): LayoutReport {
-  return layoutEngine.scanLayoutSync(options, clsHistory, true);
+  return layoutEngine.scanLayoutSync(options, clsHistory, true, clsTotalOverride);
+}
+
+/**
+ * Incremental Core Web Vitals session-window CLS (1s gap / 5s window) so live sessions can drop
+ * old shift objects without changing the reported maximum.
+ */
+function createClsAccumulator(): { add: (value: number, startTime: number) => void; max: () => number } {
+  let maxSession = 0;
+  let sessionValue = 0;
+  let sessionFirst = 0;
+  let sessionLast = 0;
+  return {
+    add(value, startTime) {
+      if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(startTime)) return;
+      if (
+        sessionValue > 0 &&
+        startTime >= sessionLast &&
+        startTime - sessionLast < 1000 &&
+        startTime - sessionFirst < 5000
+      ) {
+        sessionValue += value;
+        sessionLast = startTime;
+      } else {
+        sessionValue = value;
+        sessionFirst = startTime;
+        sessionLast = startTime;
+      }
+      if (sessionValue > maxSession) maxSession = sessionValue;
+    },
+    max: () => Number(maxSession.toFixed(4)),
+  };
 }
 
 /**
@@ -96,12 +135,13 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
   stopLayoutScan();
 
   const clsHistory: ClsIssue[] = [];
+  const clsAccumulator = createClsAccumulator();
   const pendingClsShifts: ClsIssue[] = [];
   let clsRafId: number | null = null;
   let clsFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
-  let report = buildReport(options, clsHistory);
+  let report = buildReport(options, clsHistory, clsAccumulator.max());
   options.onReport?.(report);
 
   let hud =
@@ -109,7 +149,7 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
       ? null
       : mountHud(report, {
           onRescan: () => {
-            report = buildReport(options, clsHistory);
+            report = buildReport(options, clsHistory, clsAccumulator.max());
             options.onReport?.(report);
             return report;
           },
@@ -120,7 +160,7 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
 
   const refresh = () => {
     if (disposed) return;
-    report = buildReport(options, clsHistory);
+    report = buildReport(options, clsHistory, clsAccumulator.max());
     hud?.update(report);
     options.onReport?.(report);
   };
@@ -130,7 +170,7 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
     clsFallbackTimer = null;
     if (disposed || pendingClsShifts.length === 0) return;
     const batch = pendingClsShifts.splice(0, pendingClsShifts.length);
-    report = buildReport(options, clsHistory);
+    report = buildReport(options, clsHistory, clsAccumulator.max());
     hud?.update(report);
     options.onReport?.(report);
     for (const shift of batch) {
@@ -151,11 +191,18 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
   const stopCls =
     options.trackCls === false
       ? () => {}
-      : observeLayoutShifts((shift) => {
-          clsHistory.push(shift);
-          pendingClsShifts.push(shift);
-          scheduleClsRefresh();
-        });
+      : observeLayoutShifts(
+          (shift) => {
+            clsAccumulator.add(shift.value, shift.startTime);
+            clsHistory.push(shift);
+            if (clsHistory.length > MAX_LIVE_CLS_ENTRIES) {
+              clsHistory.splice(0, clsHistory.length - MAX_LIVE_CLS_ENTRIES);
+            }
+            pendingClsShifts.push(shift);
+            scheduleClsRefresh();
+          },
+          options.ignoreSelectors ? { ignoreSelectors: options.ignoreSelectors } : {},
+        );
 
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   const onResize = () => {
@@ -246,6 +293,7 @@ export type {
   DiffCategoryResult,
   DiffLayoutReportsOptions,
   FormatForAgentOptions,
+  ObserveLayoutShiftsOptions,
   FormatSarifOptions,
   GitHubAnnotationsOptions,
   GitHubPrCommentOptions,

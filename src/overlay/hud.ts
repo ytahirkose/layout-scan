@@ -17,6 +17,8 @@ export interface HudOptions {
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+/** Upper bound on CLS ghost vectors drawn by the HUD (newest first win). */
+const MAX_DRAWN_CLS_SHIFTS = 20;
 
 const HUD_STYLES = `
 :host {
@@ -626,7 +628,8 @@ export function mountHud(
       );
       svg.appendChild(defs);
 
-      for (const shift of report.cls) {
+      // Only the most recent shifts are drawn: every frame re-reads their live rects.
+      for (const shift of report.cls.slice(-MAX_DRAWN_CLS_SHIFTS)) {
         for (const src of shift.sources) {
           // Ghost outline of pre-shift position
           const ghost = document.createElementNS(SVG_NS, 'rect');

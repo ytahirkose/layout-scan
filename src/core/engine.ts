@@ -2388,12 +2388,13 @@ export function createLayoutEngine() {
     options: LayoutScanOptions = {},
     clsHistory: ClsIssue[] = [],
     includeRefs = true,
+    clsTotalOverride?: number,
   ): LayoutReport => {
     if (!isBrowser()) {
-      return scanLayoutSyncInner(options, clsHistory, includeRefs);
+      return scanLayoutSyncInner(options, clsHistory, includeRefs, clsTotalOverride);
     }
     return withIgnoreSelectors(options.ignoreSelectors, () =>
-      scanLayoutSyncInner(options, clsHistory, includeRefs),
+      scanLayoutSyncInner(options, clsHistory, includeRefs, clsTotalOverride),
     );
   };
 
@@ -2401,6 +2402,7 @@ export function createLayoutEngine() {
     options: LayoutScanOptions,
     clsHistory: ClsIssue[],
     includeRefs: boolean,
+    clsTotalOverride?: number,
   ): LayoutReport => {
     if (!isBrowser()) {
       return {
@@ -2486,7 +2488,12 @@ export function createLayoutEngine() {
       ? buildTouchTargetIssues(interactiveCandidates, minTouchTargetPx, ctx, includeRefs)
       : [];
 
-    const clsTotal = computeClsScore(clsHistory);
+    // `startLayoutScan` keeps only the most recent shifts but tracks the exact session-window
+    // maximum separately, so it passes that total in.
+    const clsTotal =
+      typeof clsTotalOverride === 'number' && Number.isFinite(clsTotalOverride)
+        ? Math.max(clsTotalOverride, computeClsScore(clsHistory))
+        : computeClsScore(clsHistory);
 
     return {
       url: window.location?.href ?? 'about:blank',
@@ -2781,6 +2788,8 @@ export function createLayoutEngine() {
     findLowContrastElements,
     computeClsScore,
     formatClsEntry,
+    compileIgnoreSelectors,
+    withIgnoreSelectors,
     createScanContext,
     scanLayoutSync,
     auditPageInBrowser,

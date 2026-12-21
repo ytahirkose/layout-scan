@@ -250,3 +250,79 @@ describe('v1.6.0 perf: selector generation on wide sibling lists (B10)', () => {
     expect(childrenReads).toBeLessThan(10);
   });
 });
+
+describe('v1.6.0 live CLS (B5, B6)', () => {
+  const originalPO = (globalThis as { PerformanceObserver?: unknown }).PerformanceObserver;
+  let emit: ((entries: unknown[]) => void) | null = null;
+
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="ad">ad</div><div id="main">m</div>';
+    setViewport(1280);
+    class FakePO {
+      static supportedEntryTypes = ['layout-shift'];
+      private readonly fn: (list: { getEntries: () => unknown[] }) => void;
+      constructor(fn: (list: { getEntries: () => unknown[] }) => void) {
+        this.fn = fn;
+        emit = (entries) => this.fn({ getEntries: () => entries });
+      }
+      observe(): void {}
+      disconnect(): void {}
+      takeRecords(): unknown[] {
+        return [];
+      }
+    }
+    (globalThis as { PerformanceObserver?: unknown }).PerformanceObserver = FakePO;
+  });
+
+  afterEach(() => {
+    stopLayoutScan();
+    (globalThis as { PerformanceObserver?: unknown }).PerformanceObserver = originalPO;
+    emit = null;
+  });
+
+  const rect = { x: 0, y: 0, width: 10, height: 10, top: 0, left: 0, right: 10, bottom: 10 };
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+  it('applies ignoreSelectors to live layout shifts in startLayoutScan', async () => {
+    const { startLayoutScan } = await import('../index');
+    const reports: LayoutReport[] = [];
+    startLayoutScan({ overlay: false, ignoreSelectors: ['#ad'], onReport: (r) => reports.push(r) });
+    const ad = document.getElementById('ad');
+    const main = document.getElementById('main');
+    emit?.([{ value: 0.3, startTime: 10, hadRecentInput: false, sources: [{ node: ad, previousRect: rect, currentRect: rect }] }]);
+    await flush();
+    expect(reports[reports.length - 1]?.cls).toHaveLength(0);
+    expect(reports[reports.length - 1]?.clsTotal).toBe(0);
+    emit?.([{ value: 0.2, startTime: 20, hadRecentInput: false, sources: [{ node: main, previousRect: rect, currentRect: rect }] }]);
+    await flush();
+    expect(reports[reports.length - 1]?.cls).toHaveLength(1);
+  });
+
+  it('observeLayoutShifts throws synchronously on an invalid ignore selector', async () => {
+    const { observeLayoutShifts } = await import('../index');
+    expect(() => observeLayoutShifts(() => {}, { ignoreSelectors: ['a)'] })).toThrow(/Invalid ignore selector/);
+  });
+
+  it('caps live CLS history at 200 entries while keeping the exact session-window total', async () => {
+    const { startLayoutScan, computeClsScore } = await import('../index');
+    const reports: LayoutReport[] = [];
+    startLayoutScan({ overlay: false, onReport: (r) => reports.push(r) });
+    const all: Array<{ value: number; startTime: number }> = [];
+    // One big early session, then thousands of tiny isolated shifts.
+    for (let i = 0; i < 5; i++) {
+      const e = { value: 0.05, startTime: 100 + i * 100 };
+      all.push(e);
+      emit?.([{ ...e, hadRecentInput: false, sources: [] }]);
+    }
+    for (let i = 0; i < 3000; i++) {
+      const e = { value: 0.001, startTime: 100_000 + i * 2000 };
+      all.push(e);
+      emit?.([{ ...e, hadRecentInput: false, sources: [] }]);
+    }
+    await flush();
+    const last = reports[reports.length - 1] as LayoutReport;
+    expect(last.cls.length).toBeLessThanOrEqual(200);
+    expect(last.clsTotal).toBe(computeClsScore(all));
+    expect(last.clsTotal).toBeCloseTo(0.25, 4);
+  });
+});
