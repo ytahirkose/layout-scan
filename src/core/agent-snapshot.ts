@@ -94,7 +94,7 @@ function buildAgentSnapshot(
     overflow: report.overflow.map((item) => ({
       selector: item.selector,
       severity: 'error',
-      summary: `+${item.overflowPx}px ${item.direction}`,
+      summary: `+${item.overflowPx}px ${item.kind === 'content' ? 'content' : item.kind === 'document' ? 'document' : item.direction}`,
       fix: item.suggestedFix,
       ...(formatCompactReact(item.reactSource) ? { react: formatCompactReact(item.reactSource) } : {}),
       ...(includeRects ? { rect: { ...item.rect } } : {}),

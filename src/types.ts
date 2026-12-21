@@ -143,6 +143,14 @@ export interface StickyIssue {
  */
 export interface OverflowIssue {
   type: 'overflow';
+  /**
+   * What overflows (since `1.6.0`; absent in older reports, which means `'box'`):
+   * `'box'` — the element's own border box crosses the viewport edge;
+   * `'content'` — the box fits, but its `overflow-x: visible` content (long unbreakable text,
+   * `<pre>` lines, fixed-width tables) spills past the edge;
+   * `'document'` — the page scrolls horizontally but no element could be isolated.
+   */
+  kind?: 'box' | 'content' | 'document';
   /** Selector of the overflowing element. */
   selector: string;
   /** Pixels extending past the viewport boundary. */

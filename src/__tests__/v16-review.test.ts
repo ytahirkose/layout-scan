@@ -326,3 +326,77 @@ describe('v1.6.0 live CLS (B5, B6)', () => {
     expect(last.clsTotal).toBeCloseTo(0.25, 4);
   });
 });
+
+function mockScrollBox(el: Element, sizes: { scrollWidth: number; clientWidth: number; clientLeft?: number }): void {
+  Object.defineProperty(el, 'scrollWidth', { configurable: true, value: sizes.scrollWidth });
+  Object.defineProperty(el, 'clientWidth', { configurable: true, value: sizes.clientWidth });
+  Object.defineProperty(el, 'clientLeft', { configurable: true, value: sizes.clientLeft ?? 0 });
+}
+
+describe('v1.6.0 content & document overflow (B7)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    setViewport(375);
+    Object.defineProperty(window, 'scrollX', { configurable: true, value: 0 });
+    Object.defineProperty(document.documentElement, 'scrollWidth', { configurable: true, value: 375 });
+  });
+
+  it('reports the innermost element whose text content overflows while its box fits', async () => {
+    const { findOverflowElements } = await import('../index');
+    document.body.innerHTML = '<main id="m"><article id="a"><p id="p">https://very-long-url</p><pre id="code">x</pre></article></main>';
+    const main = document.getElementById('m') as HTMLElement;
+    const article = document.getElementById('a') as HTMLElement;
+    const p = document.getElementById('p') as HTMLElement;
+    const pre = document.getElementById('code') as HTMLElement;
+    for (const el of [main, article, p, pre]) mockRect(el, { left: 8, width: 359, height: 20 });
+    // Scrollable overflow propagates through every overflow: visible ancestor.
+    mockScrollBox(main, { scrollWidth: 862, clientWidth: 359 });
+    mockScrollBox(article, { scrollWidth: 862, clientWidth: 359 });
+    mockScrollBox(p, { scrollWidth: 862, clientWidth: 359 });
+    mockScrollBox(pre, { scrollWidth: 600, clientWidth: 359 });
+
+    const issues = findOverflowElements();
+    expect(issues.map((i) => [i.selector, i.kind, i.overflowPx])).toEqual([
+      ['#p', 'content', 495],
+      ['#code', 'content', 233],
+    ]);
+    expect(issues[0]?.suggestedFix).toMatch(/overflow-wrap: anywhere/);
+    expect(issues[1]?.suggestedFix).toMatch(/overflow-x: auto/);
+    const report = scanLayout({ checkContrast: false, checkTouchTargets: false });
+    expect(report.overflow.map((i) => i.selector)).toEqual(['#p', '#code']);
+    expect(formatForAgent(report)).toContain('#p | +495px (content:');
+  });
+
+  it('ignores content overflow inside scroll containers and non-visible overflow', async () => {
+    const { findOverflowElements } = await import('../index');
+    document.body.innerHTML = '<div id="s" style="overflow-x:auto"><p id="p">x</p></div><p id="h" style="overflow:hidden">y</p>';
+    const s = document.getElementById('s') as HTMLElement;
+    const p = document.getElementById('p') as HTMLElement;
+    const h = document.getElementById('h') as HTMLElement;
+    for (const el of [s, p, h]) mockRect(el, { left: 0, width: 375, height: 20 });
+    mockScrollBox(p, { scrollWidth: 900, clientWidth: 375 });
+    mockScrollBox(h, { scrollWidth: 900, clientWidth: 375 });
+    expect(findOverflowElements()).toEqual([]);
+  });
+
+  it('reports a document-level finding when the page scrolls but no element is isolated', () => {
+    document.body.innerHTML = '<div id="d">x</div>';
+    mockRect(document.getElementById('d') as HTMLElement, { width: 300, height: 20 });
+    Object.defineProperty(document.documentElement, 'scrollWidth', { configurable: true, value: 500 });
+    const report = scanLayout({ checkContrast: false, checkTouchTargets: false });
+    expect(report.overflow).toHaveLength(1);
+    expect(report.overflow[0]).toMatchObject({ kind: 'document', selector: 'html', overflowPx: 125 });
+    // Partial scans (root !== document) never emit the document-level finding.
+    const partial = scanLayout({ root: document.getElementById('d') as HTMLElement, checkContrast: false, checkTouchTargets: false });
+    expect(partial.overflow).toHaveLength(0);
+  });
+
+  it('does not emit the document-level finding when an ignored subtree is the overflowing part', () => {
+    document.body.innerHTML = '<div id="d">x</div><div id="widget">w</div>';
+    mockRect(document.getElementById('d') as HTMLElement, { width: 300, height: 20 });
+    mockRect(document.getElementById('widget') as HTMLElement, { width: 500, height: 20 });
+    Object.defineProperty(document.documentElement, 'scrollWidth', { configurable: true, value: 500 });
+    const report = scanLayout({ checkContrast: false, checkTouchTargets: false, ignoreSelectors: ['#widget'] });
+    expect(report.overflow).toHaveLength(0);
+  });
+});

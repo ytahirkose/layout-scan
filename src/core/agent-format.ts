@@ -74,11 +74,15 @@ export function formatForAgent(
     lines.push('', '## OVERFLOW');
     for (const item of capped(report.overflow)) {
       const bounds =
-        item.direction === 'left'
-          ? `rect.left=${item.rect.left} < 0`
-          : `rect.right=${item.rect.right} > ${item.viewportWidth}`;
+        item.kind === 'document'
+          ? `page scrolls horizontally: document ${item.rect.right}px > ${item.viewportWidth}px, culprit not isolated`
+          : item.kind === 'content'
+            ? `content: text/content right edge ${item.rect.right} > ${item.viewportWidth}, box fits`
+            : item.direction === 'left'
+              ? `${item.direction}, rect.left=${item.rect.left} < 0`
+              : `${item.direction}, rect.right=${item.rect.right} > ${item.viewportWidth}`;
       lines.push(
-        `- ${item.selector} | +${item.overflowPx}px (${item.direction}, ${bounds})${formatReactTag(item.reactSource)}`,
+        `- ${item.selector} | +${item.overflowPx}px (${bounds})${formatReactTag(item.reactSource)}`,
         `  fix: ${item.suggestedFix}`,
       );
     }
