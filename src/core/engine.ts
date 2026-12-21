@@ -493,7 +493,51 @@ export function createLayoutEngine() {
     return null;
   };
 
+  // React fiber data lives on page-controlled DOM objects: any script on the audited page can
+  // forge it. Never trust its types or contents (newlines would inject lines into agent/CI logs).
+  // eslint-disable-next-line no-control-regex
+  const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+
+  const sanitizePageText = (value: unknown, maxLength: number): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const cleaned = value.replace(UNSAFE_TEXT_RE, ' ').trim();
+    if (!cleaned) return undefined;
+    return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 3)}...` : cleaned;
+  };
+
+  const sanitizePositiveInt = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 10_000_000
+      ? Math.floor(value)
+      : undefined;
+
+  const sanitizeReactSource = (
+    source: ReactSourceInfo | undefined,
+  ): ReactSourceInfo | undefined => {
+    if (!source) return undefined;
+    const componentName = sanitizePageText(source.componentName, 120) ?? 'UnknownComponent';
+    const fileName = sanitizePageText(source.fileName, 512);
+    const lineNumber = fileName ? sanitizePositiveInt(source.lineNumber) : undefined;
+    const columnNumber = fileName ? sanitizePositiveInt(source.columnNumber) : undefined;
+    return {
+      componentName,
+      ...(fileName ? { fileName } : {}),
+      ...(lineNumber !== undefined ? { lineNumber } : {}),
+      ...(columnNumber !== undefined ? { columnNumber } : {}),
+    };
+  };
+
   const extractReactSource = (
+    el: Element | null | undefined,
+  ): ReactSourceInfo | undefined => {
+    try {
+      return sanitizeReactSource(extractReactSourceRaw(el));
+    } catch {
+      // Hostile getters / proxies on fiber objects must never break a scan.
+      return undefined;
+    }
+  };
+
+  const extractReactSourceRaw = (
     el: Element | null | undefined,
   ): ReactSourceInfo | undefined => {
     if (!el || typeof el !== 'object') return undefined;

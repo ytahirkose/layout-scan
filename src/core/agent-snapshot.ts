@@ -1,3 +1,4 @@
+import { safeReactSource, toSingleLine } from './text-safety';
 import type { LayoutReport, ReactSourceInfo } from '../types';
 
 export type AgentSnapshotCategory =
@@ -52,7 +53,8 @@ const SEVERITY_RANK: Record<'error' | 'warning' | 'note', number> = {
   note: 2,
 };
 
-function formatCompactReact(source?: ReactSourceInfo): string | undefined {
+function formatCompactReact(rawSource?: ReactSourceInfo): string | undefined {
+  const source = safeReactSource(rawSource);
   if (!source) return undefined;
   const loc = source.fileName
     ? ` ${source.fileName}${typeof source.lineNumber === 'number' ? `:${source.lineNumber}` : ''}`
@@ -225,7 +227,7 @@ export function formatAgentSnapshot(
   }
 
   if (snapshot.counts.total === 0) {
-    return `url: ${snapshot.url} | vp: ${snapshot.viewport} | cls: ${snapshot.cls.toFixed(3)} | total: 0 (clean)`;
+    return toSingleLine(`url: ${snapshot.url} | vp: ${snapshot.viewport} | cls: ${snapshot.cls.toFixed(3)} | total: 0 (clean)`);
   }
 
   const lines: string[] = [
@@ -259,5 +261,5 @@ export function formatAgentSnapshot(
     }
   }
 
-  return lines.join('\n');
+  return lines.map((line) => toSingleLine(line)).join('\n');
 }

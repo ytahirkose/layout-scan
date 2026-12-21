@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  extractReactSource,
+  formatAgentSnapshot,
+  formatForAgent,
+  formatGitHubAnnotations,
+  formatSarif,
+  scanLayout,
+  stopLayoutScan,
+} from '../index';
+import { handleMcpMessage } from '../cli';
+import type { LayoutReport, OverflowIssue } from '../types';
+
+export function mockRect(
+  el: Element,
+  rect: { left?: number; top?: number; width: number; height: number },
+): void {
+  const left = rect.left ?? 0;
+  const top = rect.top ?? 0;
+  Object.defineProperty(el, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({
+      x: left,
+      y: top,
+      left,
+      top,
+      right: left + rect.width,
+      bottom: top + rect.height,
+      width: rect.width,
+      height: rect.height,
+      toJSON: () => ({}),
+    }),
+  });
+}
+
+export function setViewport(width: number, height = 812): void {
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
+  Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: height });
+}
+
+const HOSTILE_STRINGS = [
+  'Evil\n::error title=pwned::injected',
+  'A\r\n::add-mask::secret',
+  'B\u2028::warning::x',
+  'C`${process.exit(1)}`</script><script>alert(1)</script>',
+];
+
+function hostileOverflowReport(componentName: string, fileName: unknown): LayoutReport {
+  const issue = {
+    type: 'overflow',
+    selector: `#w\n::error::sel`,
+    overflowPx: 10,
+    direction: 'right',
+    rect: { left: 0, right: 400, width: 400 },
+    viewportWidth: 375,
+    reactSource: { componentName, fileName, lineNumber: '7' },
+    message: 'm\n::error::msg',
+    suggestedFix: 'f\n::error::fix',
+  } as unknown as OverflowIssue;
+  return {
+    url: 'http://localhost/\n::error::url',
+    timestamp: 1,
+    viewport: { width: 375, height: 812 },
+    clsTotal: 0,
+    cls: [],
+    overflow: [issue],
+    sticky: [],
+    stacking: [],
+    touchTargets: [],
+    contrast: [],
+    totalIssues: 1,
+  };
+}
+
+describe('v1.6.0 security: hostile page data (B1)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    setViewport(375);
+  });
+  afterEach(() => stopLayoutScan());
+
+  it('sanitizes forged React fiber data at extraction time', () => {
+    document.body.innerHTML = '<div id="w">x</div>';
+    const el = document.getElementById('w') as HTMLElement;
+    function Comp(): null {
+      return null;
+    }
+    (Comp as unknown as { displayName: string }).displayName = HOSTILE_STRINGS[0] as string;
+    (el as unknown as Record<string, unknown>)['__reactFiber$abc'] = {
+      type: Comp,
+      _debugSource: { fileName: 12345, lineNumber: '7' },
+    };
+    const src = extractReactSource(el);
+    expect(src?.componentName).not.toMatch(/[\r\n]/);
+    expect(src?.fileName).toBeUndefined();
+    expect(src?.lineNumber).toBeUndefined();
+  });
+
+  it('never throws on hostile getters in fiber objects', () => {
+    document.body.innerHTML = '<div id="w">x</div>';
+    const el = document.getElementById('w') as HTMLElement;
+    (el as unknown as Record<string, unknown>)['__reactFiber$abc'] = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('boom');
+        },
+      },
+    );
+    expect(() => extractReactSource(el)).not.toThrow();
+  });
+
+  it('keeps scanLayout working and agent output single-line with hostile React data', () => {
+    document.body.innerHTML = '<div id="w" style="width:5000px">x</div>';
+    const el = document.getElementById('w') as HTMLElement;
+    mockRect(el, { width: 5000, height: 10 });
+    function Comp(): null {
+      return null;
+    }
+    (Comp as unknown as { displayName: string }).displayName = HOSTILE_STRINGS[0] as string;
+    (el as unknown as Record<string, unknown>)['__reactFiber$abc'] = {
+      type: Comp,
+      _debugSource: { fileName: 'src/A.tsx\n::error::f', lineNumber: 3 },
+    };
+    const report = scanLayout({ checkContrast: false, checkTouchTargets: false });
+    expect(report.overflow).toHaveLength(1);
+    const text = formatForAgent(report);
+    expect(text.split('\n').some((line) => line.startsWith('::'))).toBe(false);
+  });
+
+  for (const hostile of HOSTILE_STRINGS) {
+    it(`formatters survive non-string fileName and never emit forged lines (${JSON.stringify(hostile.slice(0, 12))})`, () => {
+      const report = hostileOverflowReport(hostile, 12345);
+      expect(() => formatSarif(report, { srcRoot: '/repo' })).not.toThrow();
+      const annotations = formatGitHubAnnotations(report, { srcRoot: '/repo' });
+      // One finding = exactly one workflow command line; page text cannot add lines.
+      expect(annotations.split('\n')).toHaveLength(1);
+      expect(annotations).toMatch(/^::error /);
+      for (const text of [formatForAgent(report), formatAgentSnapshot(report, { format: 'text' })]) {
+        expect(text.split('\n').some((line) => /^\s*::/.test(line))).toBe(false);
+        expect(text).not.toMatch(/[\r\u2028]/);
+      }
+      const withString = hostileOverflowReport(hostile, `/repo/src/${hostile}.tsx`);
+      expect(() => formatSarif(withString, { srcRoot: '/repo' })).not.toThrow();
+      expect(formatGitHubAnnotations(withString, { srcRoot: '/repo' }).split('\n')).toHaveLength(1);
+    });
+  }
+});
+
+describe('v1.6.0 security: get_ci_guard code generation (B3)', () => {
+  const callGuard = (args: Record<string, unknown>) =>
+    handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'get_ci_guard', arguments: args },
+    });
+
+  it('rejects non-URL targetUrl payloads instead of splicing them into code', async () => {
+    const res = await callGuard({
+      targetUrl: `x'); require("child_process").execSync("touch /tmp/pwn"); //`,
+    });
+    const result = res?.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).not.toContain('page.goto(');
+  });
+
+  it('emits URLs as JSON string literals so quotes, backticks and ${} cannot break out', async () => {
+    const res = await callGuard({
+      targetUrl: "http://localhost:3000/a'b`${x}`</script>?q=\"",
+      maxCls: 0.05,
+    });
+    const result = res?.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(result.isError).toBeFalsy();
+    const text = result.content[0]?.text ?? '';
+    const gotoLine = text.split('\n').find((line) => line.includes('page.goto(')) ?? '';
+    const literal = /page\.goto\(("(?:[^"\\]|\\.)*"), \{/.exec(gotoLine)?.[1];
+    expect(literal).toBeDefined();
+    expect(JSON.parse(literal as string)).toMatch(/^http:\/\/localhost:3000\//);
+    expect(text).toContain('maxCls: 0.05');
+  });
+
+  it('keeps the default target', async () => {
+    const res = await callGuard({});
+    const text = (res?.result as { content: Array<{ text: string }> }).content[0]?.text ?? '';
+    expect(text).toContain('page.goto("http://localhost:3000"');
+  });
+});

@@ -1,3 +1,4 @@
+import { safeReactSource } from './text-safety';
 import { LAYOUT_SCAN_VERSION } from './version';
 import type {
   ClsIssue,
@@ -222,6 +223,9 @@ function normalizeRoot(srcRoot: string | undefined): string | undefined {
  * URI with `uriBaseId: '%SRCROOT%'` whenever possible.
  */
 export function normalizeSourceArtifact(rawFileName: string, srcRoot?: string): NormalizedArtifact {
+  if (typeof rawFileName !== 'string') {
+    return { uri: '' };
+  }
   let value = rawFileName.trim().replace(/\\/g, '/');
   value = value.replace(/[?#].*$/, '');
 
@@ -315,8 +319,10 @@ interface LocationContext {
 
 function buildLocation(
   context: LocationContext,
-  reactSource?: ReactSourceInfo,
+  rawReactSource?: ReactSourceInfo,
 ): SarifLocation {
+  // Report JSON may come from an untrusted page or a hand-edited baseline file.
+  const reactSource = safeReactSource(rawReactSource);
   let artifact: NormalizedArtifact;
   if (reactSource?.fileName) {
     artifact = normalizeSourceArtifact(reactSource.fileName, context.srcRoot);

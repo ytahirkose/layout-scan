@@ -1,6 +1,20 @@
+import { safeReactSource } from './text-safety';
 import type { LayoutReport, ReactSourceInfo } from '../types';
 
-function formatReactTag(source?: ReactSourceInfo): string {
+/**
+ * Options for `formatForAgent`.
+ */
+export interface FormatForAgentOptions {
+  /**
+   * Maximum findings listed per category (the header still shows the full counts, and a
+   * `... and N more` line is added). Defaults to unlimited. Use it to keep LLM prompts, test
+   * failure messages, and PR comments small on pages with thousands of findings.
+   */
+  maxPerCategory?: number;
+}
+
+function formatReactTag(rawSource?: ReactSourceInfo): string {
+  const source = safeReactSource(rawSource);
   if (!source) return '';
   const location = source.fileName
     ? ` (${source.fileName}${typeof source.lineNumber === 'number' ? `:${source.lineNumber}` : ''})`
@@ -12,7 +26,21 @@ function formatReactTag(source?: ReactSourceInfo): string {
  * Formats a `LayoutReport` into a compact, structured diagnostic summary optimized
  * for pasting directly into AI coding agents (Claude Code, Cursor, Codex).
  */
-export function formatForAgent(report: LayoutReport): string {
+export function formatForAgent(
+  report: LayoutReport,
+  options: FormatForAgentOptions = {},
+): string {
+  const rawMax = options.maxPerCategory;
+  const maxPerCategory =
+    typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 1
+      ? Math.floor(rawMax)
+      : Infinity;
+  const capped = <T>(items: readonly T[]): T[] =>
+    items.length > maxPerCategory ? items.slice(0, maxPerCategory) : [...items];
+  const moreLine = (total: number): string[] =>
+    total > maxPerCategory
+      ? [`- ... and ${total - maxPerCategory} more (use --format json / get_layout_snapshot for the full list)`]
+      : [];
   const touchTargets = report.touchTargets ?? [];
   const contrast = report.contrast ?? [];
   const a11ySummary =
@@ -22,14 +50,14 @@ export function formatForAgent(report: LayoutReport): string {
   const header = `[layout-scan] ${report.url} — ${report.totalIssues} issue(s) (CLS: ${report.clsTotal.toFixed(3)}, Overflow: ${report.overflow.length}, Sticky: ${report.sticky.length}, Stacking: ${report.stacking.length}${a11ySummary}) | viewport ${report.viewport.width}x${report.viewport.height}`;
 
   if (report.totalIssues === 0) {
-    return `${header}\nNo layout bugs detected.`;
+    return `${header.replace(/[\r\n\u2028\u2029]+/g, ' ')}\nNo layout bugs detected.`;
   }
 
   const lines: string[] = [header];
 
   if (report.cls.length > 0) {
     lines.push('', '## CLS');
-    for (const item of report.cls) {
+    for (const item of capped(report.cls)) {
       const primary = item.sources[0];
       const target = primary
         ? `${primary.selector} [dx=${primary.dx}px, dy=${primary.dy}px]${formatReactTag(primary.reactSource)}`
@@ -39,11 +67,12 @@ export function formatForAgent(report: LayoutReport): string {
         `  fix: ${item.suggestedFix}`,
       );
     }
+    lines.push(...moreLine(report.cls.length));
   }
 
   if (report.overflow.length > 0) {
     lines.push('', '## OVERFLOW');
-    for (const item of report.overflow) {
+    for (const item of capped(report.overflow)) {
       const bounds =
         item.direction === 'left'
           ? `rect.left=${item.rect.left} < 0`
@@ -53,11 +82,12 @@ export function formatForAgent(report: LayoutReport): string {
         `  fix: ${item.suggestedFix}`,
       );
     }
+    lines.push(...moreLine(report.overflow.length));
   }
 
   if (report.sticky.length > 0) {
     lines.push('', '## BROKEN STICKY');
-    for (const item of report.sticky) {
+    for (const item of capped(report.sticky)) {
       const blockerInfo = item.blockingSelector
         ? ` | blocker: ${item.blockingSelector}${item.overflowProperty ? ` (${item.overflowProperty}: ${item.overflowValue})` : ''}${formatReactTag(item.blockingReactSource)}`
         : '';
@@ -66,11 +96,12 @@ export function formatForAgent(report: LayoutReport): string {
         `  fix: ${item.suggestedFix}`,
       );
     }
+    lines.push(...moreLine(report.sticky.length));
   }
 
   if (report.stacking.length > 0) {
     lines.push('', '## TRAPPED Z-INDEX');
-    for (const item of report.stacking) {
+    for (const item of capped(report.stacking)) {
       const severityPrefix =
         item.severity === 'high' ? '[HIGH] ' : item.severity === 'low' ? '[LATENT] ' : '';
       const competitorInfo = item.competitorSelector
@@ -81,11 +112,12 @@ export function formatForAgent(report: LayoutReport): string {
         `  fix: ${item.suggestedFix}`,
       );
     }
+    lines.push(...moreLine(report.stacking.length));
   }
 
   if (touchTargets.length > 0) {
     lines.push('', '## TOUCH TARGETS');
-    for (const item of touchTargets) {
+    for (const item of capped(touchTargets)) {
       const severityPrefix = item.severity === 'error' ? '[ERROR] ' : '[WARN] ';
       const crowdInfo = item.crowded
         ? ` | crowded near ${item.nearestNeighborSelector} (gap ${item.nearestNeighborGapPx}px)`
@@ -97,17 +129,21 @@ export function formatForAgent(report: LayoutReport): string {
         `  fix: ${item.suggestedFix}`,
       );
     }
+    lines.push(...moreLine(touchTargets.length));
   }
 
   if (contrast.length > 0) {
     lines.push('', '## CONTRAST');
-    for (const item of contrast) {
+    for (const item of capped(contrast)) {
       lines.push(
         `- ${item.selector} | ${item.contrastRatio.toFixed(2)}:1 < ${item.requiredRatio}:1 (${item.foregroundColor} on ${item.backgroundColor}, ${item.fontSizePx}px${item.isLargeText ? ' large' : ''})${formatReactTag(item.reactSource)}`,
         `  fix: ${item.suggestedFix}`,
       );
     }
+    lines.push(...moreLine(contrast.length));
   }
 
-  return lines.join('\n');
+  // Every entry is one logical line: collapse any CR/LF/control characters coming from
+  // page-controlled strings so they cannot forge extra lines (e.g. GitHub `::error` commands).
+  return lines.map((line) => line.replace(/[\r\n\u2028\u2029]+/g, ' ')).join('\n');
 }

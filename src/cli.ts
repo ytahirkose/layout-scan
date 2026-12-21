@@ -197,6 +197,10 @@ if (process.env.NODE_ENV === 'development') {
 `;
 
 function buildCiSnippet(targetUrl = 'http://localhost:3000', maxCls = 0.1): string {
+  // Values are emitted as JSON literals (never spliced into quotes) so a crafted URL cannot
+  // break out of the string and inject code into the generated test file.
+  const urlLiteral = JSON.stringify(targetUrl);
+  const clsLiteral = Number.isFinite(maxCls) && maxCls >= 0 ? String(maxCls) : '0.1';
   return `// playwright.spec.ts — fail CI automatically on CSS layout bugs:
 import { test } from '@playwright/test';
 import {
@@ -208,16 +212,16 @@ import {
 
 test('mobile & desktop pages have zero layout bugs', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto('${targetUrl}', { waitUntil: 'networkidle' });
+  await page.goto(${urlLiteral}, { waitUntil: 'networkidle' });
 
-  const report = await auditPageLayout(page, { maxCls: ${maxCls} });
+  const report = await auditPageLayout(page, { maxCls: ${clsLiteral} });
   if (report.totalIssues > 0) {
     await captureAnnotatedScreenshot(page, report, 'layout-report.png');
     console.log(formatGitHubPrComment(report, { screenshotUrl: 'layout-report.png' }));
   }
 
   await expectNoLayoutBugs(page, {
-    maxCls: ${maxCls},
+    maxCls: ${clsLiteral},
     failOn: { overflow: true, sticky: true, stacking: true, cls: true },
   });
 });
@@ -1617,10 +1621,26 @@ export async function handleMcpMessage(
 
     if (toolName === 'get_ci_guard') {
       const mode = typeof args.mode === 'string' ? args.mode : 'playwright';
-      const targetUrl =
-        typeof args.targetUrl === 'string' && args.targetUrl.trim()
-          ? args.targetUrl.trim()
-          : 'http://localhost:3000';
+      let targetUrl = 'http://localhost:3000';
+      if (typeof args.targetUrl === 'string' && args.targetUrl.trim()) {
+        try {
+          targetUrl = normalizeCheckUrl(args.targetUrl);
+        } catch (error) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `get_ci_guard rejected: ${error instanceof Error ? error.message : String(error)}`,
+                },
+              ],
+            },
+          };
+        }
+      }
       const maxCls =
         typeof args.maxCls === 'number' && Number.isFinite(args.maxCls) && args.maxCls >= 0
           ? args.maxCls

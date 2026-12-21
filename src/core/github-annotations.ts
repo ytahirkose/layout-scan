@@ -1,4 +1,5 @@
 import { normalizeSourceArtifact } from './sarif';
+import { safeReactSource } from './text-safety';
 import { isClsOverThreshold, type LayoutVerdictOptions } from './verdict';
 import type { LayoutReport, ReactSourceInfo } from '../types';
 
@@ -45,7 +46,8 @@ function escapeProperty(value: string): string {
   return escapeData(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
 }
 
-function fileProperties(source: ReactSourceInfo | undefined, srcRoot?: string): string {
+function fileProperties(rawSource: ReactSourceInfo | undefined, srcRoot?: string): string {
+  const source = safeReactSource(rawSource);
   if (!source?.fileName) return '';
   const artifact = normalizeSourceArtifact(source.fileName, srcRoot);
   // Only repository-relative paths can be mapped onto the PR diff.

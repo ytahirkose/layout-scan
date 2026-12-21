@@ -1,4 +1,4 @@
-import { formatForAgent } from './core/agent-format';
+import { formatForAgent, type FormatForAgentOptions } from './core/agent-format';
 import {
   formatAgentSnapshot,
   type AgentSnapshot,
@@ -245,6 +245,7 @@ export type {
   BaselineVerdict,
   DiffCategoryResult,
   DiffLayoutReportsOptions,
+  FormatForAgentOptions,
   FormatSarifOptions,
   GitHubAnnotationsOptions,
   GitHubPrCommentOptions,
