@@ -229,10 +229,23 @@ export interface TouchTargetIssue {
   height: number;
   /** Minimum required target dimension in CSS pixels (`44` default on mobile/tablet `<= 1024px`, `24` on desktop). */
   minRequired: number;
-  /** `'error'` when `< 24px` (WCAG 2.2 AA failure); `'warning'` when `>= 24px` and `< minRequired`. */
+  /**
+   * `'error'` when the target fails WCAG 2.2 AA SC 2.5.8: smaller than `24px` AND the spacing
+   * exception fails (its 24px circle intersects another target or another undersized target's
+   * circle). `'warning'` when `>= 24px` but `< minRequired`, or when `< 24px` but the spacing
+   * exception passes (`spacingException: true`).
+   */
   severity: 'error' | 'warning';
-  /** `true` when target is `< 24px` and its nearest non-nested interactive neighbor is `< 24px` away. */
+  /**
+   * `true` when the target is `< 24px` and fails the WCAG 2.5.8 spacing exception because of a
+   * nearby non-nested interactive neighbor (`nearestNeighborSelector`).
+   */
   crowded?: boolean;
+  /**
+   * `true` when the target is `< 24px` but passes WCAG 2.2 AA through the SC 2.5.8 spacing
+   * exception (no other target within its 24px circle). Reported as a `'warning'`.
+   */
+  spacingException?: boolean;
   /** Selector of the nearest interactive neighbor within `24px` (when crowded). */
   nearestNeighborSelector?: string;
   /** Edge-to-edge Euclidean gap in CSS pixels to the nearest interactive neighbor. */

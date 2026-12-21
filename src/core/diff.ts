@@ -91,7 +91,10 @@ function touchTargetFingerprint(issue: TouchTargetIssue): string {
 }
 
 function looseTouchTargetFingerprint(issue: TouchTargetIssue): string {
-  return `touch-target|${stripPositional(issue.selector)}|${issue.severity}`;
+  // Severity is intentionally omitted so a re-classification (e.g. a < 24px target that now
+  // passes the WCAG 2.5.8 spacing exception and is downgraded to a warning) is not reported as
+  // one "new" + one "resolved" finding against an older baseline.
+  return `touch-target|${stripPositional(issue.selector)}`;
 }
 
 function contrastFingerprint(issue: ContrastIssue): string {

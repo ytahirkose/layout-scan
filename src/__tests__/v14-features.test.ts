@@ -246,9 +246,13 @@ describe('v1.4.0 features & security audit fixes', () => {
       expect(a.reactSource?.componentName).toBe('CloseIcon');
       expect(a.reactSource?.fileName).toBe('src/CloseIcon.tsx');
 
+      // Isolated 20x20 target: < 24px but passes the WCAG 2.5.8 spacing exception => warning.
       const far = bySel.get('#far-input')!;
-      expect(far.severity).toBe('error');
+      expect(far.severity).toBe('warning');
+      expect(far.spacingException).toBe(true);
       expect(far.crowded).toBeUndefined();
+      expect(far.message).toContain('spacing exception');
+      expect(a.spacingException).toBeUndefined();
 
       expect(bySel.get('#card-wrap')?.crowded).toBeUndefined();
       expect(bySel.get('#inner-link')?.crowded).toBeUndefined();

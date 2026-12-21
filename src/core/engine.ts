@@ -1694,7 +1694,99 @@ export function createLayoutEngine() {
   interface InteractiveCandidate {
     el: Element;
     rect: DOMRect;
+    /**
+     * `true` for targets exempt from WCAG 2.5.8 sizing (inline links inside a sentence). They
+     * still count as neighbors for other targets' spacing checks but are never reported.
+     */
+    exempt?: boolean;
   }
+
+  const ZERO_CLIP_RE =
+    /^rect\(\s*0(?:px)?(?:[\s,]+0(?:px)?){3}\s*\)$/i;
+  const HIDDEN_CLIP_PATH_RE = /^inset\(\s*(?:50|100)%\s*\)$/i;
+
+  /**
+   * Returns `true` for the "visually hidden" / screen-reader-only pattern (`.sr-only`,
+   * `.visually-hidden`, unfocused skip links): a `<= 1x1px` box, a zero `clip: rect(0 0 0 0)`
+   * on an absolutely positioned element, or `clip-path: inset(50%)`. Such elements are not
+   * visible targets or visible text, so touch-target and contrast checks skip them.
+   */
+  const isVisuallyHidden = (
+    el: Element,
+    style: CSSStyleDeclaration,
+    ctx: ScanContext,
+  ): boolean => {
+    const rect = ctx.getRect(el);
+    if (rect && rect.width <= 1 && rect.height <= 1) return true;
+    const position = readStyleProperty(style, 'position');
+    const clip = readStyleProperty(style, 'clip');
+    if ((position === 'absolute' || position === 'fixed') && clip && ZERO_CLIP_RE.test(clip)) {
+      return true;
+    }
+    const clipPath = readStyleProperty(style, 'clip-path');
+    return Boolean(clipPath && HIDDEN_CLIP_PATH_RE.test(clipPath));
+  };
+
+  const hasNonWhitespaceTextSibling = (el: Element): boolean => {
+    const parent = el.parentNode;
+    if (!parent) return false;
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      if (node !== el && node.nodeType === 3 && node.textContent && node.textContent.trim()) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /**
+   * WCAG 2.5.8 "Inline" exception: a link rendered inline inside a sentence/paragraph whose size
+   * is constrained by the surrounding line-height. Detected as an inline-level `<a>` / `role=link`
+   * with non-whitespace text next to it (walking up through at most 3 inline wrappers such as
+   * `<strong>` / `<em>`).
+   */
+  const isInlineTextLink = (el: Element, style: CSSStyleDeclaration, ctx: ScanContext): boolean => {
+    const tag = el.tagName.toUpperCase();
+    if (tag !== 'A' && el.getAttribute('role') !== 'link') return false;
+    const display = readStyleProperty(style, 'display');
+    // jsdom (tests) reports '' for anchors; real browsers always resolve `inline`.
+    if (display !== 'inline' && display !== '') return false;
+    let node: Element | null = el;
+    for (let hops = 0; node && hops < 4; hops++) {
+      if (hasNonWhitespaceTextSibling(node)) return true;
+      const parent: Element | null = node.parentElement;
+      if (!parent) return false;
+      const parentStyle = ctx.getStyle(parent);
+      const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
+      if (parentDisplay !== 'inline' && parentDisplay !== '') {
+        return false;
+      }
+      node = parent;
+    }
+    return false;
+  };
+
+  /** Collects a touch-target candidate (skipping visually hidden ones, flagging inline links as exempt). */
+  const collectTouchCandidate = (
+    el: Element,
+    style: CSSStyleDeclaration,
+    ctx: ScanContext,
+    candidates: InteractiveCandidate[],
+  ): void => {
+    if (!isInteractiveCandidate(el)) return;
+    const rect = ctx.getRect(el);
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    if (isVisuallyHidden(el, style, ctx)) return;
+    candidates.push(
+      isInlineTextLink(el, style, ctx) ? { el, rect, exempt: true } : { el, rect },
+    );
+  };
+
+  /** Distance from point (px, py) to the nearest point of `rect` (0 when inside). */
+  const pointToRectDistance = (px: number, py: number, rect: DOMRect): number => {
+    const dx = Math.max(rect.left - px, 0, px - rect.right);
+    const dy = Math.max(rect.top - py, 0, py - rect.bottom);
+    return Math.hypot(dx, dy);
+  };
 
   const buildTouchTargetIssues = (
     candidates: InteractiveCandidate[],
@@ -1704,18 +1796,20 @@ export function createLayoutEngine() {
   ): TouchTargetIssue[] => {
     const issues: TouchTargetIssue[] = [];
     const checkCrowding = candidates.length <= MAX_CROWDING_INTERACTIVE_COUNT;
+    const radius = WCAG_AA_TOUCH_TARGET_PX / 2;
+    const isUndersized = (r: DOMRect): boolean =>
+      r.width < WCAG_AA_TOUCH_TARGET_PX || r.height < WCAG_AA_TOUCH_TARGET_PX;
 
     for (let i = 0; i < candidates.length; i++) {
       const item = candidates[i];
-      if (!item) continue;
+      if (!item || item.exempt) continue;
       const { el, rect } = item;
       const width = rect.width;
       const height = rect.height;
       if (width <= 0 || height <= 0) continue;
       if (width >= minRequired && height >= minRequired) continue;
 
-      const isAaError = width < WCAG_AA_TOUCH_TARGET_PX || height < WCAG_AA_TOUCH_TARGET_PX;
-      const severity: TouchTargetIssue['severity'] = isAaError ? 'error' : 'warning';
+      const isUndersizedTarget = isUndersized(rect);
       const roundedW = round1(width);
       const roundedH = round1(height);
 
@@ -1723,7 +1817,12 @@ export function createLayoutEngine() {
       let nearestNeighborGapPx: number | undefined;
       let crowded = false;
 
-      if (isAaError && checkCrowding) {
+      if (isUndersizedTarget && checkCrowding) {
+        // WCAG 2.2 SC 2.5.8 spacing exception: a 24px-diameter circle centred on this target's
+        // bounding box must not intersect another target, nor the 24px circle of another
+        // undersized target.
+        const cx = rect.left + width / 2;
+        const cy = rect.top + height / 2;
         let minGap = Infinity;
         let nearestEl: Element | null = null;
         for (let j = 0; j < candidates.length; j++) {
@@ -1731,27 +1830,46 @@ export function createLayoutEngine() {
           const other = candidates[j];
           if (!other) continue;
           const b = other.rect;
+          let violates = pointToRectDistance(cx, cy, b) < radius;
+          if (!violates && isUndersized(b)) {
+            const ox = b.left + b.width / 2;
+            const oy = b.top + b.height / 2;
+            violates = Math.hypot(cx - ox, cy - oy) < WCAG_AA_TOUCH_TARGET_PX;
+          }
+          if (!violates) continue;
+          if (areNestedElements(el, other.el)) continue;
           const dx = Math.max(0, Math.max(rect.left - b.right, b.left - rect.right));
           const dy = Math.max(0, Math.max(rect.top - b.bottom, b.top - rect.bottom));
           const gap = Math.hypot(dx, dy);
-          if (gap >= minGap || gap >= WCAG_AA_TOUCH_TARGET_PX) continue;
-          if (areNestedElements(el, other.el)) continue;
-          minGap = gap;
-          nearestEl = other.el;
+          if (gap < minGap) {
+            minGap = gap;
+            nearestEl = other.el;
+          }
         }
-        if (nearestEl && minGap < WCAG_AA_TOUCH_TARGET_PX) {
+        if (nearestEl) {
           crowded = true;
           nearestNeighborSelector = ctx.getSelector(nearestEl);
           nearestNeighborGapPx = Math.round(minGap);
         }
       }
 
+      // Undersized (< 24px) targets fail WCAG 2.2 AA only when the spacing exception also fails
+      // (or cannot be verified because the page has too many interactive elements).
+      const passesSpacingException = isUndersizedTarget && checkCrowding && !crowded;
+      const isAaError = isUndersizedTarget && !passesSpacingException;
+      const severity: TouchTargetIssue['severity'] = isAaError ? 'error' : 'warning';
+
       const selector = ctx.getSelector(el);
       const reactSource = ctx.getReact(el);
       const crowdingNote = crowded
-        ? ` and is crowded near ${nearestNeighborSelector} (${nearestNeighborGapPx}px gap < ${WCAG_AA_TOUCH_TARGET_PX}px)`
+        ? ` and is crowded near ${nearestNeighborSelector} (${nearestNeighborGapPx}px gap; 24px spacing circles intersect)`
         : '';
-      const message = `${selector} is ${roundedW}x${roundedH}px (below ${minRequired}x${minRequired}px${isAaError ? ', fails WCAG 2.2 AA 24px minimum' : ''})${crowdingNote}.`;
+      const aaNote = isAaError
+        ? ', fails WCAG 2.2 AA 24px minimum'
+        : passesSpacingException
+          ? ', passes WCAG 2.2 AA only via the 24px spacing exception'
+          : '';
+      const message = `${selector} is ${roundedW}x${roundedH}px (below ${minRequired}x${minRequired}px${aaNote})${crowdingNote}.`;
       const suggestedFix = crowded
         ? `Increase ${selector} hit area to at least ${minRequired}x${minRequired}px (min-width/min-height or padding) and add spacing from ${nearestNeighborSelector} (currently ${nearestNeighborGapPx}px gap).`
         : `Increase ${selector} hit area to at least ${minRequired}x${minRequired}px (e.g. min-width: ${minRequired}px; min-height: ${minRequired}px; or padding).`;
@@ -1770,6 +1888,7 @@ export function createLayoutEngine() {
               nearestNeighborGapPx,
             }
           : {}),
+        ...(passesSpacingException ? { spacingException: true } : {}),
         ...(reactSource ? { reactSource } : {}),
         message,
         suggestedFix,
@@ -2045,6 +2164,7 @@ export function createLayoutEngine() {
 
     const rect = ctx.getRect(el);
     if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
+    if (isVisuallyHidden(el, style, ctx)) return null;
 
     const effectiveOpacity = resolveOpacityMultiplier(el, ctx);
     if (effectiveOpacity <= 0) return null;
@@ -2100,6 +2220,10 @@ export function createLayoutEngine() {
       b: fgRaw.b,
       a: clamp01(fgRaw.a * effectiveOpacity),
     };
+    // Fully transparent glyphs (`color: transparent`, e.g. image-replacement or text revealed via
+    // `background-clip: text` on an ancestor) have no measurable contrast; skip instead of
+    // reporting a bogus 1:1 ratio.
+    if (fgAdjusted.a <= 0) return null;
     const fgComposited = compositeOver(fgAdjusted, { ...bgOpaque, a: 1 });
     const fgOpaque = {
       r: Math.round(fgComposited.r),
@@ -2219,11 +2343,8 @@ export function createLayoutEngine() {
       );
       if (stackingIssue) stacking.push(stackingIssue);
 
-      if (checkTouchTargets && isInteractiveCandidate(el)) {
-        const rect = ctx.getRect(el);
-        if (rect && rect.width > 0 && rect.height > 0) {
-          interactiveCandidates.push({ el, rect });
-        }
+      if (checkTouchTargets) {
+        collectTouchCandidate(el, style, ctx, interactiveCandidates);
       }
 
       if (checkContrast) {
@@ -2349,11 +2470,7 @@ export function createLayoutEngine() {
       if (el === document.documentElement || el === document.body) return;
       const style = ctx.getStyle(el);
       if (!style || !isVisibleElement(el, style, ctx)) return;
-      if (!isInteractiveCandidate(el)) return;
-      const rect = ctx.getRect(el);
-      if (rect && rect.width > 0 && rect.height > 0) {
-        candidates.push({ el, rect });
-      }
+      collectTouchCandidate(el, style, ctx, candidates);
     });
 
     return buildTouchTargetIssues(candidates, minRequired, ctx, true);
