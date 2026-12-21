@@ -17,7 +17,7 @@ import {
 } from './core/page-audit';
 import { formatGitHubPrComment } from './core/pr-comment';
 import { formatSarif } from './core/sarif';
-import { isLayoutReportFailing } from './core/verdict';
+import { countBlockingIssues, isLayoutReportFailing } from './core/verdict';
 import {
   getInjectAnnotationOverlayExpression,
   getRemoveAnnotationOverlayExpression,
@@ -46,6 +46,26 @@ export interface AuditUrlOptions {
   checkA11y?: boolean;
   /** Extra CSS selectors excluded from every detector (like `data-layout-scan-ignore`). */
   ignoreSelectors?: string[];
+  /**
+   * Audit the page even when the main document answers with an HTTP error status (>= 400).
+   * Defaults to `false` since `1.6.0`: error pages (404/500) fail the audit instead of being
+   * audited as if they were the app.
+   */
+  allowHttpErrors?: boolean;
+  /**
+   * Network allowlist (since `1.6.0`): when non-empty, every request the page makes to another
+   * host — navigations, redirect hops, iframes, subresources, `fetch`, and (best effort, in-page)
+   * `WebSocket` — is blocked before it is sent. `data:`, `blob:` and `about:` URLs are always
+   * allowed; `file:` only with `allowFileUrls`. Used by `layout-scan mcp --allowed-hosts`.
+   */
+  allowedHosts?: string[];
+  /** With `allowedHosts`: also allow `file:` requests. Defaults to `false`. */
+  allowFileUrls?: boolean;
+  /**
+   * Return the annotated PNG screenshot bytes in `AuditUrlResult.screenshot` (first failing
+   * viewport, else the first viewport). Defaults to `false`.
+   */
+  captureScreenshot?: boolean;
 }
 
 export interface AuditUrlResult {
@@ -53,6 +73,13 @@ export interface AuditUrlResult {
   passed: boolean;
   maxCls: number;
   reports: LayoutReport[];
+  /**
+   * Non-fatal problems with the audit itself (since `1.6.0`), e.g. a mobile viewport whose page
+   * has no `<meta name="viewport">` and therefore lays out at 980px.
+   */
+  warnings?: string[];
+  /** Annotated PNG screenshot, only when `captureScreenshot: true` was requested. */
+  screenshot?: Uint8Array;
 }
 
 export interface CliResult {
@@ -104,6 +131,10 @@ export interface McpServerDeps {
   allowedHosts?: string[];
 }
 
+/** Exit codes: 0 = pass, 1 = layout findings fail the gate, 2 = the audit could not run (usage, navigation, HTTP error, I/O). */
+const EXIT_FINDINGS = 1;
+const EXIT_ERROR = 2;
+
 const MOBILE_VIEWPORT: ViewportSpec = { name: 'mobile', width: 375, height: 812 };
 const DESKTOP_VIEWPORT: ViewportSpec = { name: 'desktop', width: 1280, height: 800 };
 
@@ -118,6 +149,41 @@ function capText(text: string, maxChars: number): string {
   const cut = text.slice(0, Math.max(0, maxChars - notice.length));
   const lastNewline = cut.lastIndexOf('\n');
   return `${lastNewline > 0 ? cut.slice(0, lastNewline) : cut}${notice}`;
+}
+
+/** Upper bound for `check --wait-cls` (the in-page audit evaluation timeout grows with it). */
+const MAX_CLI_WAIT_FOR_CLS_MS = 120_000;
+
+/**
+ * Cheap Node-side syntax check for user-supplied ignore selectors so obvious typos fail before
+ * a browser starts (the browser's `querySelector` stays the authority). Returns an error or `null`.
+ */
+export function checkSelectorSyntax(selector: string): string | null {
+  if (!selector.trim()) return 'empty selector';
+  if (/[{};]/.test(selector)) return 'contains "{", "}" or ";"';
+  const closers: Record<string, string> = { ')': '(', ']': '[' };
+  const stack: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i] as string;
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(' || ch === '[') stack.push(ch);
+    else if (ch === ')' || ch === ']') {
+      if (stack.pop() !== closers[ch]) return `unbalanced "${ch}"`;
+    }
+  }
+  if (quote) return 'unterminated string';
+  if (stack.length > 0) return `unclosed "${stack[stack.length - 1]}"`;
+  if (/^[\s,>+~]|[,>+~]\s*$/.test(selector.trim())) return 'starts or ends with a combinator or comma';
+  return null;
 }
 
 /** Upper bound for MCP-supplied `waitForClsMs`, so one tool call cannot hang the server. */
@@ -148,7 +214,7 @@ export function parseViewportSpec(raw: string): ViewportSpec | null {
   return { name: `${width}x${height}`, width, height };
 }
 
-const SUPPORTED_MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const SUPPORTED_MCP_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
 const HELP_TEXT = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
 
@@ -156,12 +222,14 @@ Usage:
   npx layout-scan check <url> [--mobile] [--desktop] [--viewport 390x844] [--max-cls 0.1] [--check-a11y]
                        [--ignore <selector>] [--baseline <file> [--update-baseline]]
                        [--format agent|json|pr-comment|sarif|github] [--output <file>]
+                       [--max-per-category <n>] [--allow-http-errors]
                        [--screenshot <path>] [--screenshot-url <url>]
   npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
   npx layout-scan [options]
 
 Commands:
-  check <url>          Audit a live URL via Playwright or local Chrome/Edge CDP (exits 1 on layout bugs)
+  check <url>          Audit a live URL via Playwright or local Chrome/Edge CDP (exit 1 on layout bugs,
+                       2 when the audit cannot run). A bare host such as example.com means https://
   mcp                  Start zero-dependency stdio JSON-RPC 2.0 MCP server (tools: audit_url, get_layout_snapshot, get_ci_guard)
 
 Check Options:
@@ -170,7 +238,7 @@ Check Options:
   --viewport <WxH>     Audit a custom viewport, e.g. 390x844 (repeatable or comma-separated;
                        also accepts mobile/desktop). Default: mobile + desktop
   --max-cls <n>        Maximum allowed CLS session score (default: 0.1)
-  --wait-cls <ms>      Wait duration after load to observe CLS shifts (default: 250)
+  --wait-cls <ms>      Wait duration after load to observe CLS shifts (default: 250, max: 120000)
   --check-a11y         Fail on WCAG 2.2 touch-target (<24px/<44px) and color-contrast (<4.5:1/<3:1) findings
   --ignore <selector>  Skip elements matching a CSS selector (repeatable), e.g. --ignore "#chat-widget"
   --baseline <file>    Compare with a saved JSON report and fail only on NEW blocking findings
@@ -179,18 +247,23 @@ Check Options:
                        (GitHub Actions ::error/::warning annotations)
   --json               Emit machine-readable JSON output
   --pr-comment         Emit GitHub Pull Request Markdown summary comment
-  --output <file>      Write the report to <file> instead of stdout (exit code unchanged)
+  -o, --output <file>  Write the report to <file> instead of stdout (exit code unchanged)
+  --max-per-category <n>  List at most <n> findings per category in agent / pr-comment output
+  --allow-http-errors  Audit the page even if it answers with HTTP >= 400 (default: exit 2)
   --screenshot <path>  Capture annotated PNG screenshot highlighting bugs to <path>
   --screenshot-url <u> Public image URL embedded in --pr-comment output (local paths are
                        mentioned as an artifact name instead of a broken image embed)
 
-  The report is always written to stdout (or --output); errors go to stderr. Exit code is 1
-  when layout bugs are found (or, with --baseline, when NEW ones appear) and also on usage or
-  runtime errors, so use \`... > report.sarif || STATUS=$?\` under \`bash -e\`.
+  The report is always written to stdout (or --output); errors go to stderr. Exit codes:
+  0 = pass; 1 = layout bugs found (with --baseline: only NEW ones); 2 = the audit could not run
+  (usage error, navigation failure, HTTP >= 400 page, unreadable baseline, I/O error).
+  Use \`... > report.sarif || STATUS=$?\` under \`bash -e\`.
 
 MCP Options:
   --allow-file-urls    Allow file:// URLs in audit_url (default: http/https only)
-  --allowed-hosts <l>  Comma-separated hostname allowlist for audit_url (default: any host)
+  --allowed-hosts <l>  Comma-separated hostname allowlist for audit_url / get_layout_snapshot
+                       (default: any host). Requests to other hosts — redirects, iframes,
+                       subresources, WebSockets — are blocked before they are sent
 
 Snippet / Setup Options:
   --snippet            Print 1-line browser / React setup snippet
@@ -258,14 +331,217 @@ export function buildBookmarklet(): string {
   return `javascript:${code}`;
 }
 
-function normalizeCheckUrl(rawUrl: string): string {
+/** Viewports narrower than this are emulated as mobile (meta viewport honoured, touch enabled). */
+const MOBILE_EMULATION_MAX_WIDTH = 768;
+
+interface NavigationPolicy {
+  allowHttpErrors: boolean;
+  allowedHosts: string[];
+  allowFileUrls: boolean;
+  captureScreenshot: boolean;
+}
+
+function firstLine(text: string): string {
+  const line = text.split(/\r?\n/)[0] ?? text;
+  return line.trim() || text.trim();
+}
+
+/**
+ * Throws when the main document answered with an HTTP error (>= 400), unless `allowHttpErrors`.
+ * `undefined`/`0` statuses (file://, cached or non-HTTP navigations) are accepted.
+ */
+export function assertNavigationOk(
+  url: string,
+  status: number | undefined,
+  allowHttpErrors = false,
+): void {
+  if (allowHttpErrors || typeof status !== 'number' || !Number.isFinite(status)) return;
+  if (status >= 400) {
+    throw new Error(
+      `Navigation to ${url} returned HTTP ${status}; refusing to audit an error page. Pass --allow-http-errors (MCP: allowHttpErrors: true) to audit it anyway.`,
+    );
+  }
+}
+
+/** Normalizes allowlist entries to the hostname form the WHATWG URL parser produces (IDN → punycode, lowercase, no brackets). */
+export function normalizeHostList(hosts: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of hosts) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) continue;
+    let host = trimmed.replace(/^\[|\]$/g, '');
+    try {
+      const bracketed = host.includes(':') ? `[${host}]` : host;
+      host = new URL(`http://${bracketed}/`).hostname.replace(/^\[|\]$/g, '');
+    } catch {
+      // keep the literal entry; it can only match an identical hostname
+    }
+    if (!out.includes(host)) out.push(host);
+  }
+  return out;
+}
+
+/**
+ * Returns a predicate deciding whether the browser may request `url` under a host allowlist:
+ * `data:`/`blob:`/`about:` are local and always allowed; `http(s):`/`ws(s):` only for listed
+ * hosts (compared after WHATWG URL parsing, so userinfo `user@host`, IDN and numeric IP forms
+ * cannot spoof the host); `file:` only with `allowFileUrls`; every other scheme is blocked.
+ */
+export function createRequestGuard(
+  allowedHosts: readonly string[],
+  allowFileUrls = false,
+): (url: string) => boolean {
+  const hosts = new Set(normalizeHostList(allowedHosts));
+  return (rawUrl: string): boolean => {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return false;
+    }
+    switch (parsed.protocol) {
+      case 'data:':
+      case 'blob:':
+      case 'about:':
+        return true;
+      case 'file:':
+        return allowFileUrls;
+      case 'http:':
+      case 'https:':
+      case 'ws:':
+      case 'wss:':
+        return hosts.size === 0 || hosts.has(parsed.hostname.toLowerCase().replace(/^\[|\]$/g, ''));
+      default:
+        return false;
+    }
+  };
+}
+
+type CdpSend = (method: string, params: Record<string, unknown>) => Promise<unknown>;
+
+/**
+ * Builds the `Fetch.requestPaused` handler used for the network allowlist. Every paused request
+ * is answered exactly once — continued when allowed, failed with `BlockedByClient` otherwise —
+ * even if the guard throws (fail closed), so no request can hang the page.
+ */
+export function createRequestPausedHandler(
+  send: CdpSend,
+  isAllowed: (url: string) => boolean,
+  onBlocked?: (url: string) => void,
+): (params: unknown) => void {
+  return (params: unknown) => {
+    const event = (params ?? {}) as { requestId?: unknown; request?: { url?: unknown } };
+    if (typeof event.requestId !== 'string') return;
+    const requestId = event.requestId;
+    const requestUrl = typeof event.request?.url === 'string' ? event.request.url : '';
+    let allowed = false;
+    try {
+      allowed = isAllowed(requestUrl) === true;
+    } catch {
+      allowed = false;
+    } finally {
+      if (!allowed) {
+        try {
+          onBlocked?.(requestUrl);
+        } catch {
+          // never let a logging callback skip the reply
+        }
+      }
+      void send(
+        allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest',
+        allowed ? { requestId } : { requestId, errorReason: 'BlockedByClient' },
+      ).catch(() => undefined);
+    }
+  };
+}
+
+/**
+ * In-page guard for `WebSocket` (the CDP Fetch domain does not intercept WebSocket handshakes).
+ * Best effort: it runs before page scripts in every same-process frame.
+ */
+export function buildWebSocketGuardScript(allowedHosts: readonly string[]): string {
+  const hosts = JSON.stringify(normalizeHostList(allowedHosts));
+  return `(() => {
+  const allowed = new Set(${hosts});
+  const Native = globalThis.WebSocket;
+  if (typeof Native !== 'function') return;
+  const Guarded = function WebSocket(url, protocols) {
+    const target = new URL(String(url), globalThis.location ? globalThis.location.href : undefined);
+    const host = target.hostname.toLowerCase().replace(/^\\[|\\]$/g, '');
+    if (!allowed.has(host)) {
+      throw new DOMException('Blocked by layout-scan --allowed-hosts: ' + host, 'SecurityError');
+    }
+    return protocols === undefined ? new Native(target.href) : new Native(target.href, protocols);
+  };
+  Guarded.prototype = Native.prototype;
+  for (const key of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
+    Object.defineProperty(Guarded, key, { value: Native[key] });
+  }
+  Object.defineProperty(globalThis, 'WebSocket', { value: Guarded, writable: false, configurable: false });
+})();`;
+}
+
+interface PlaywrightCdpSessionLike {
+  send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  on: (event: string, listener: (params: unknown) => void) => void;
+}
+
+async function installPlaywrightRequestGuard(page: unknown, nav: NavigationPolicy): Promise<void> {
+  const context = (page as { context?: () => unknown }).context?.() as
+    | { newCDPSession?: (p: unknown) => Promise<PlaywrightCdpSessionLike> }
+    | undefined;
+  const newCDPSession = context?.newCDPSession;
+  if (typeof newCDPSession !== 'function') {
+    throw new Error(
+      'The host allowlist needs a Chromium CDP session, which this Playwright browser does not provide.',
+    );
+  }
+  const session = await newCDPSession.call(context, page);
+  const guard = createRequestGuard(nav.allowedHosts, nav.allowFileUrls);
+  // Fetch interception covers navigations, every redirect hop, iframes and subresources
+  // (Playwright's page.route() does not see redirect hops).
+  session.on(
+    'Fetch.requestPaused',
+    createRequestPausedHandler((method, params) => session.send(method, params), guard),
+  );
+  await session.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  await session.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: buildWebSocketGuardScript(nav.allowedHosts),
+  });
+}
+
+/** Detects pages that ignored the requested mobile width (no `<meta name="viewport">`). */
+function collectAuditWarnings(viewports: readonly ViewportSpec[], reports: readonly LayoutReport[]): string[] {
+  const warnings: string[] = [];
+  reports.forEach((report, i) => {
+    const requested = viewports[i];
+    if (!requested || requested.width >= MOBILE_EMULATION_MAX_WIDTH) return;
+    if (report.viewport.width > requested.width + 1) {
+      warnings.push(
+        `${requested.width}x${requested.height}: the page laid out at ${report.viewport.width}px instead of ${requested.width}px — it has no <meta name="viewport" content="width=device-width, initial-scale=1">, so phones render a zoomed-out desktop layout. Add the meta tag; overflow findings for this viewport are measured against ${report.viewport.width}px.`,
+      );
+    }
+  });
+  return warnings;
+}
+
+/**
+ * Normalizes a user-supplied audit URL: `localhost:3000` → `http://`, a bare public host such as
+ * `example.com/pricing` → `https://`; only http(s) and file URLs are accepted.
+ * @internal
+ */
+export function normalizeCheckUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   const candidate =
     /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) || trimmed.startsWith('file://')
       ? trimmed
       : /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(trimmed)
         ? `http://${trimmed}`
-        : trimmed;
+        : // Bare public hostname (`example.com/pricing`): assume https.
+          /^[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)+(:\d+)?([/?#]|$)/i.test(trimmed)
+          ? `https://${trimmed}`
+          : trimmed;
 
   let parsed: URL;
   try {
@@ -532,7 +808,11 @@ class SimpleCdpClient {
     });
   }
 
-  send<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  send<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 30_000,
+  ): Promise<T> {
     if (this.closed) {
       return Promise.reject(new Error('CDP connection closed'));
     }
@@ -541,7 +821,7 @@ class SimpleCdpClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`CDP call timed out: ${method}`));
-      }, 30_000);
+      }, timeoutMs);
 
       this.pending.set(id, {
         resolve: (val) => {
@@ -562,6 +842,16 @@ class SimpleCdpClient {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
+  }
+
+  /** Subscribes to a CDP event; returns an unsubscribe function. */
+  onEvent(method: string, listener: (params: unknown) => void): () => void {
+    const set = this.eventListeners.get(method) ?? new Set();
+    this.eventListeners.set(method, set);
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+    };
   }
 
   waitForEvent(method: string, timeoutMs = 20_000): Promise<void> {
@@ -633,8 +923,9 @@ async function auditViaNodeCdp(
   auditInput: PageAuditInput,
   maxCls: number,
   checkA11y: boolean,
-  screenshotPath?: string,
-): Promise<LayoutReport[]> {
+  screenshotPath: string | undefined,
+  nav: NavigationPolicy,
+): Promise<{ reports: LayoutReport[]; screenshot: Uint8Array | null }> {
   if (!hasNativeWebSocket()) {
     throw new Error(missingWebSocketMessage());
   }
@@ -729,38 +1020,80 @@ async function auditViaNodeCdp(
     for (const vp of viewports) {
       const target = await createCdpTarget(cdpPort);
       const client = await SimpleCdpClient.connect(target.webSocketDebuggerUrl);
+      const unsubscribers: Array<() => void> = [];
       try {
+        if (nav.allowedHosts.length > 0) {
+          const guard = createRequestGuard(nav.allowedHosts, nav.allowFileUrls);
+          unsubscribers.push(
+            client.onEvent(
+              'Fetch.requestPaused',
+              createRequestPausedHandler((method, params) => client.send(method, params), guard),
+            ),
+          );
+          await client.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+          await client.send('Page.addScriptToEvaluateOnNewDocument', {
+            source: buildWebSocketGuardScript(nav.allowedHosts),
+          });
+        }
         await client.send('Page.enable');
         await client.send('Runtime.enable');
+        await client.send('Network.enable');
         await client.send('Emulation.setDeviceMetricsOverride', {
           width: vp.width,
           height: vp.height,
           deviceScaleFactor: 1,
-          mobile: vp.width < 768,
+          mobile: vp.width < MOBILE_EMULATION_MAX_WIDTH,
         });
+        if (vp.width < MOBILE_EMULATION_MAX_WIDTH) {
+          await client.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        }
+
+        const documentResponses: Array<{ loaderId?: string; status?: number }> = [];
+        unsubscribers.push(
+          client.onEvent('Network.responseReceived', (params) => {
+            const p = params as { type?: string; loaderId?: string; response?: { status?: number } };
+            if (p?.type === 'Document') {
+              documentResponses.push({ loaderId: p.loaderId, status: p.response?.status });
+            }
+          }),
+        );
 
         const loaded = client.waitForEvent('Page.loadEventFired', 25_000);
-        const nav = await client.send<{ errorText?: string }>('Page.navigate', { url });
-        if (nav?.errorText) {
+        const navResult = await client.send<{ errorText?: string; loaderId?: string }>(
+          'Page.navigate',
+          { url },
+        );
+        if (navResult?.errorText) {
           // e.g. net::ERR_CONNECTION_REFUSED — never audit Chrome's error page as if it were the app.
-          throw new Error(`Navigation to ${url} failed: ${nav.errorText}`);
+          throw new Error(`Navigation to ${url} failed: ${navResult.errorText}`);
         }
         await loaded;
+        const mainResponse =
+          documentResponses.find((r) => navResult?.loaderId && r.loaderId === navResult.loaderId) ??
+          documentResponses[0];
+        assertNavigationOk(url, mainResponse?.status, nav.allowHttpErrors);
 
         const evalRes = await client.send<{
           result?: { value?: LayoutReport; description?: string };
           exceptionDetails?: { text?: string; exception?: { description?: string } };
-        }>('Runtime.evaluate', {
-          expression,
-          awaitPromise: true,
-          returnByValue: true,
-        });
+        }>(
+          'Runtime.evaluate',
+          {
+            expression,
+            awaitPromise: true,
+            returnByValue: true,
+          },
+          // The in-page audit waits `waitForClsMs` before scanning: never time out before that.
+          (auditInput.waitForClsMs ?? 0) + 60_000,
+        );
 
         if (evalRes.exceptionDetails) {
           throw new Error(
-            evalRes.exceptionDetails.exception?.description ||
-              evalRes.exceptionDetails.text ||
-              'Failed evaluating layout audit in browser.',
+            firstLine(
+              evalRes.exceptionDetails.exception?.description ||
+                evalRes.exceptionDetails.text ||
+                'Failed evaluating layout audit in browser.',
+            ),
           );
         }
 
@@ -776,7 +1109,7 @@ async function auditViaNodeCdp(
 
         const failed = doesReportFail(report, maxCls, checkA11y);
         if (
-          screenshotPath &&
+          (screenshotPath || nav.captureScreenshot) &&
           (!capturedScreenshot || (!capturedFromFailure && failed))
         ) {
           const bytes = await captureCdpAnnotatedScreenshot(client, report);
@@ -786,6 +1119,7 @@ async function auditViaNodeCdp(
           }
         }
       } finally {
+        for (const off of unsubscribers) off();
         client.close();
         await fetch(`http://127.0.0.1:${cdpPort}/json/close/${target.id}`).catch(
           () => undefined,
@@ -797,7 +1131,7 @@ async function auditViaNodeCdp(
       writePngFile(screenshotPath, capturedScreenshot);
     }
 
-    return reports;
+    return { reports, screenshot: capturedScreenshot };
   } finally {
     if (child.exitCode === null) {
       const exited = new Promise<void>((resolve) => {
@@ -854,6 +1188,16 @@ export async function auditUrlWithBrowser(
       : {}),
   };
 
+  const nav: NavigationPolicy = {
+    allowHttpErrors: options.allowHttpErrors === true,
+    allowedHosts: normalizeHostList(options.allowedHosts ?? []),
+    allowFileUrls: options.allowFileUrls === true,
+    captureScreenshot: options.captureScreenshot === true,
+  };
+  if (nav.allowedHosts.length > 0 && !createRequestGuard(nav.allowedHosts, nav.allowFileUrls)(url)) {
+    throw new Error(`Navigation to ${url} is blocked by the host allowlist (${nav.allowedHosts.join(', ')}).`);
+  }
+
   let reports: LayoutReport[] | null = null;
   let capturedScreenshot: Uint8Array | null = null;
   let capturedFromFailure = false;
@@ -874,19 +1218,32 @@ export async function auditUrlWithBrowser(
       try {
         const pwReports: LayoutReport[] = [];
         for (const vp of viewports) {
+          const isMobile = vp.width < MOBILE_EMULATION_MAX_WIDTH;
+          // Same emulation as the CDP fallback (meta viewport honoured on mobile, touch enabled),
+          // so the verdict does not depend on whether Playwright is installed.
           const page = await browser.newPage({
             viewport: { width: vp.width, height: vp.height },
+            deviceScaleFactor: 1,
+            isMobile,
+            hasTouch: isMobile,
           });
           try {
-            await page.setViewportSize?.({ width: vp.width, height: vp.height });
+            if (nav.allowedHosts.length > 0) {
+              await installPlaywrightRequestGuard(page, nav);
+            }
             // Navigation / timeout / evaluation errors are real failures: surface them.
-            await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
+            const response = await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
+            const status =
+              response && typeof (response as { status?: unknown }).status === 'function'
+                ? (response as { status: () => number }).status()
+                : undefined;
+            assertNavigationOk(url, status, nav.allowHttpErrors);
             const report = await evaluatePageWithPageLike(page, auditInput);
             pwReports.push(report);
 
             const failed = doesReportFail(report, maxCls, checkA11y);
             if (
-              screenshotPath &&
+              (screenshotPath || nav.captureScreenshot) &&
               (!capturedScreenshot || (!capturedFromFailure && failed))
             ) {
               const bytes = await captureAnnotatedScreenshot(page, report);
@@ -910,18 +1267,29 @@ export async function auditUrlWithBrowser(
   }
 
   if (!reports) {
-    reports = await auditViaNodeCdp(
+    const cdp = await auditViaNodeCdp(
       url,
       viewports,
       auditInput,
       maxCls,
       checkA11y,
       screenshotPath,
+      nav,
     );
+    reports = cdp.reports;
+    capturedScreenshot = cdp.screenshot;
   }
 
+  const warnings = collectAuditWarnings(viewports, reports);
   const passed = !reports.some((report) => doesReportFail(report, maxCls, checkA11y));
-  return { url, passed, maxCls, reports };
+  return {
+    url,
+    passed,
+    maxCls,
+    reports,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(nav.captureScreenshot && capturedScreenshot ? { screenshot: capturedScreenshot } : {}),
+  };
 }
 
 export type CheckOutputFormat = 'agent' | 'json' | 'pr-comment' | 'sarif' | 'github';
@@ -944,6 +1312,8 @@ function parseCheckArgs(argv: string[]):
       baselinePath?: string;
       updateBaseline: boolean;
       maxPerCategory?: number;
+      allowHttpErrors: boolean;
+      help?: boolean;
     }
   | { ok: false; error: string } {
   let url: string | undefined;
@@ -963,6 +1333,7 @@ function parseCheckArgs(argv: string[]):
   let baselinePath: string | undefined;
   let updateBaseline = false;
   let maxPerCategory: number | undefined;
+  let allowHttpErrors = false;
 
   const readValue = (
     arg: string,
@@ -982,7 +1353,25 @@ function parseCheckArgs(argv: string[]):
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg) continue;
-    if (arg === '--mobile') {
+    if (arg === '--help' || arg === '-h') {
+      return {
+        ok: true,
+        help: true,
+        url: '',
+        viewports: [],
+        maxCls,
+        waitForClsMs,
+        checkA11y,
+        format: 'agent',
+        json,
+        prComment,
+        ignoreSelectors,
+        updateBaseline,
+        allowHttpErrors,
+      };
+    } else if (arg === '--allow-http-errors') {
+      allowHttpErrors = true;
+    } else if (arg === '--mobile') {
       mobile = true;
     } else if (arg === '--desktop') {
       desktop = true;
@@ -1046,8 +1435,11 @@ function parseCheckArgs(argv: string[]):
     } else if (arg === '--wait-cls' || arg.startsWith('--wait-cls=')) {
       const raw = arg.includes('=') ? arg.slice('--wait-cls='.length) : argv[++i];
       const num = Number(raw);
-      if (!raw || !Number.isFinite(num) || num < 0) {
-        return { ok: false, error: `Invalid --wait-cls value: ${String(raw ?? '')}` };
+      if (!raw || !Number.isFinite(num) || num < 0 || num > MAX_CLI_WAIT_FOR_CLS_MS) {
+        return {
+          ok: false,
+          error: `Invalid --wait-cls value: ${String(raw ?? '')} (expected 0..${MAX_CLI_WAIT_FOR_CLS_MS} ms)`,
+        };
       }
       waitForClsMs = num;
     } else if (arg === '--viewport' || arg.startsWith('--viewport=')) {
@@ -1074,6 +1466,10 @@ function parseCheckArgs(argv: string[]):
       i = nextIndex;
       if (!value || !value.trim()) {
         return { ok: false, error: 'Missing CSS selector for --ignore.' };
+      }
+      const selectorError = checkSelectorSyntax(value.trim());
+      if (selectorError) {
+        return { ok: false, error: `Invalid --ignore selector ${JSON.stringify(value.trim())}: ${selectorError}` };
       }
       ignoreSelectors.push(value.trim());
     } else if (arg === '--baseline' || arg.startsWith('--baseline=')) {
@@ -1144,6 +1540,7 @@ function parseCheckArgs(argv: string[]):
     baselinePath,
     updateBaseline,
     ...(maxPerCategory !== undefined ? { maxPerCategory } : {}),
+    allowHttpErrors,
   };
 }
 
@@ -1174,7 +1571,7 @@ export function runCli(argv: string[]): CliResult {
 
   const unknown = argv.find((a) => a.startsWith('-')) ?? argv[0];
   return {
-    exitCode: 1,
+    exitCode: EXIT_ERROR,
     output: `Unknown option: ${unknown}\n\n${HELP_TEXT}`,
     stream: 'stderr',
   };
@@ -1190,7 +1587,10 @@ export async function runCliAsync(
   if (argv[0] === 'check') {
     const parsed = parseCheckArgs(argv.slice(1));
     if (!parsed.ok) {
-      return { exitCode: 1, output: `${parsed.error}\n\n${HELP_TEXT}`, stream: 'stderr' };
+      return { exitCode: EXIT_ERROR, output: `${parsed.error}\n\n${HELP_TEXT}`, stream: 'stderr' };
+    }
+    if (parsed.help) {
+      return { exitCode: 0, output: HELP_TEXT };
     }
 
     let result: AuditUrlResult;
@@ -1204,10 +1604,11 @@ export async function runCliAsync(
         screenshotPath: parsed.screenshotPath,
         ...(parsed.checkA11y ? { checkA11y: true } : {}),
         ...(parsed.ignoreSelectors.length > 0 ? { ignoreSelectors: parsed.ignoreSelectors } : {}),
+        ...(parsed.allowHttpErrors ? { allowHttpErrors: true } : {}),
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
+      return { exitCode: EXIT_ERROR, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
     }
 
     const failOn = parsed.checkA11y ? { touchTargets: true, contrast: true } : {};
@@ -1225,7 +1626,7 @@ export async function runCliAsync(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           return {
-            exitCode: 1,
+            exitCode: EXIT_ERROR,
             output: `[layout-scan] Error: failed to write --baseline file: ${msg}\n`,
             stream: 'stderr',
           };
@@ -1244,7 +1645,7 @@ export async function runCliAsync(
             code === 'ENOENT'
               ? `baseline file not found: ${parsed.baselinePath}. Create it first with --baseline ${parsed.baselinePath} --update-baseline.`
               : `failed to read --baseline file: ${error instanceof Error ? error.message : String(error)}`;
-          return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
+          return { exitCode: EXIT_ERROR, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
         }
         comparison = compareWithBaseline(baselineReports, result.reports, {
           maxCls: result.maxCls,
@@ -1262,6 +1663,9 @@ export async function runCliAsync(
       }
     }
 
+    const warningsSection = result.warnings?.length
+      ? `\n## WARNINGS\n${result.warnings.map((w) => `- ${w}`).join('\n')}\n`
+      : '';
     const baselineJson = comparison
       ? {
           file: parsed.baselinePath,
@@ -1312,9 +1716,14 @@ export async function runCliAsync(
               )}\n`
             : `${result.reports
                 .map((r) => formatForAgent(r, { maxPerCategory: parsed.maxPerCategory }))
-                .join('\n\n')}\n${baselineSection}`;
+                .join('\n\n')}\n${baselineSection}${warningsSection}`;
 
-    const exitCode = passed ? 0 : 1;
+    const exitCode = passed ? 0 : EXIT_FINDINGS;
+    // The agent format already prints a ## WARNINGS section on stdout.
+    const warningDiagnostics = (parsed.format === 'agent' && !parsed.outputPath ? [] : result.warnings ?? [])
+      .map((w) => `[layout-scan] Warning: ${w}\n`)
+      .join('');
+    baselineDiagnostics = `${warningDiagnostics}${baselineDiagnostics}`;
 
     if (parsed.outputPath) {
       try {
@@ -1324,7 +1733,7 @@ export async function runCliAsync(
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         return {
-          exitCode: 1,
+          exitCode: EXIT_ERROR,
           output: `[layout-scan] Error: failed to write --output file: ${msg}\n`,
           stream: 'stderr',
         };
@@ -1348,6 +1757,100 @@ export async function runCliAsync(
   return runCli(argv);
 }
 
+/** Hard caps for the opt-in MCP `screenshot` (images cost roughly width*height/750 tokens). */
+const MCP_SCREENSHOT_MAX_PIXELS = 1920 * 1920;
+const MCP_SCREENSHOT_MAX_BYTES = 1_500_000;
+
+function buildMcpScreenshotContent(
+  screenshot: Uint8Array | undefined,
+  viewports: readonly ViewportSpec[],
+): Record<string, unknown> {
+  const largest = viewports.reduce((max, vp) => Math.max(max, vp.width * vp.height), 0);
+  if (largest > MCP_SCREENSHOT_MAX_PIXELS) {
+    return {
+      type: 'text',
+      text: `screenshot omitted: viewport exceeds the ${MCP_SCREENSHOT_MAX_PIXELS}px² cap (use a smaller viewport such as 390x844 or 1280x800).`,
+    };
+  }
+  if (!screenshot || screenshot.byteLength === 0) {
+    return { type: 'text', text: 'screenshot unavailable for this page.' };
+  }
+  if (screenshot.byteLength > MCP_SCREENSHOT_MAX_BYTES) {
+    return {
+      type: 'text',
+      text: `screenshot omitted: PNG is ${screenshot.byteLength} bytes (cap ${MCP_SCREENSHOT_MAX_BYTES}).`,
+    };
+  }
+  return {
+    type: 'image',
+    mimeType: 'image/png',
+    data: Buffer.from(screenshot).toString('base64'),
+  };
+}
+
+/** Typed MCP result shared by `audit_url` and `get_layout_snapshot` (matches `MCP_RESULT_OUTPUT_SCHEMA`). */
+function buildMcpStructuredResult(result: AuditUrlResult, checkA11y: boolean): Record<string, unknown> {
+  const failOn = checkA11y ? { touchTargets: true, contrast: true } : {};
+  return {
+    url: result.url,
+    passed: result.passed,
+    maxCls: result.maxCls,
+    viewports: result.reports.map((report) => ({
+      viewport: `${report.viewport.width}x${report.viewport.height}`,
+      pageUrl: report.url,
+      clsTotal: report.clsTotal,
+      blockingIssues: countBlockingIssues(report, { maxCls: result.maxCls, failOn }),
+      counts: {
+        total: report.totalIssues,
+        overflow: report.overflow.length,
+        sticky: report.sticky.length,
+        stacking: report.stacking.length,
+        cls: report.cls.length,
+        touchTargets: report.touchTargets?.length ?? 0,
+        contrast: report.contrast?.length ?? 0,
+      },
+    })),
+    warnings: result.warnings ?? [],
+  };
+}
+
+const MCP_RESULT_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    url: { type: 'string' },
+    passed: { type: 'boolean', description: 'false when any blocking finding exists (same verdict as the CLI exit code).' },
+    maxCls: { type: 'number' },
+    viewports: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          viewport: { type: 'string', description: 'Measured layout viewport, WIDTHxHEIGHT.' },
+          pageUrl: { type: 'string', description: 'URL the page finally landed on.' },
+          clsTotal: { type: 'number' },
+          blockingIssues: { type: 'number' },
+          counts: {
+            type: 'object',
+            properties: {
+              total: { type: 'number' },
+              overflow: { type: 'number' },
+              sticky: { type: 'number' },
+              stacking: { type: 'number' },
+              cls: { type: 'number' },
+              touchTargets: { type: 'number' },
+              contrast: { type: 'number' },
+            },
+            required: ['total', 'overflow', 'sticky', 'stacking', 'cls', 'touchTargets', 'contrast'],
+          },
+        },
+        required: ['viewport', 'pageUrl', 'clsTotal', 'blockingIssues', 'counts'],
+      },
+    },
+    warnings: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['url', 'passed', 'maxCls', 'viewports', 'warnings'],
+} as const;
+
 const MCP_TOOLS = [
   {
     name: 'audit_url',
@@ -1360,7 +1863,7 @@ const MCP_TOOLS = [
       openWorldHint: true,
     },
     description:
-      'Audits a web page URL for CSS layout bugs (trapped z-index stacking contexts, broken position: sticky, horizontal overflow, Core Web Vitals CLS, plus WCAG 2.2 touch-target sizes and color contrast) at mobile (375x812) and/or desktop (1280x800) viewports, returning exact root causes and minimal CSS fixes.',
+      'Use when a modal/dropdown renders behind other content, a page scrolls sideways on mobile, a sticky header does not stick, content jumps while loading (CLS), or to check WCAG 2.2 touch targets and color contrast. Loads the URL in headless Chromium at mobile (375x812) and/or desktop (1280x800) and returns each finding with its selector, root cause (e.g. the ancestor transform trapping a z-index) and a minimal CSS fix. Text-only and far cheaper than a screenshot; structuredContent carries the verdict and counts. Fails on HTTP >= 400 pages unless allowHttpErrors is true.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1408,9 +1911,21 @@ const MCP_TOOLS = [
           description:
             'Maximum findings listed per category (counts and the PASS/FAIL verdict always use every finding). The text is also capped at 60000 characters.',
         },
+        allowHttpErrors: {
+          type: 'boolean',
+          default: false,
+          description: 'Audit the page even if it answers with HTTP >= 400 (by default such pages are rejected).',
+        },
+        screenshot: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Also return an annotated PNG of the first failing viewport (viewport only; refused above 1920x1920 px or 1.5 MB). Costs roughly width*height/750 image tokens (about 1.4k for 1280x800).',
+        },
       },
       required: ['url'],
     },
+    outputSchema: MCP_RESULT_OUTPUT_SCHEMA,
   },
   {
     name: 'get_layout_snapshot',
@@ -1423,7 +1938,7 @@ const MCP_TOOLS = [
       openWorldHint: true,
     },
     description:
-      'Returns a token-efficient layout snapshot for a web page URL optimized for LLM context budgets (severity counts, top issues per category with selector, concise fix, and React file:line; omits raw bounding rects unless includeRects is true).',
+      'Cheapest first look at a page\'s CSS layout health (usually < 2k tokens): severity counts plus the top issues per category (overflow, sticky, z-index traps, CLS, touch targets, contrast) with selector, one-line fix and React file:line. Call audit_url afterwards for full root-cause detail. structuredContent carries the verdict and counts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1480,9 +1995,15 @@ const MCP_TOOLS = [
           description:
             'Fail verdict on WCAG 2.2 touch-target and color-contrast findings (defaults to false).',
         },
+        allowHttpErrors: {
+          type: 'boolean',
+          default: false,
+          description: 'Audit the page even if it answers with HTTP >= 400 (by default such pages are rejected).',
+        },
       },
       required: ['url'],
     },
+    outputSchema: MCP_RESULT_OUTPUT_SCHEMA,
   },
   {
     name: 'get_ci_guard',
@@ -1529,7 +2050,7 @@ function resolveMcpPolicy(deps: McpServerDeps): { allowFileUrls: boolean; allowe
     .filter(Boolean);
   return {
     allowFileUrls: deps.allowFileUrls ?? envAllowFile,
-    allowedHosts: (deps.allowedHosts ?? envHosts).map((h) => h.trim().toLowerCase()).filter(Boolean),
+    allowedHosts: normalizeHostList(deps.allowedHosts ?? envHosts),
   };
 }
 
@@ -1555,9 +2076,7 @@ function checkMcpUrlPolicy(rawUrl: string, deps: McpServerDeps): string | null {
     return `Unsupported URL protocol "${parsed.protocol}". Use http:// or https://.`;
   }
   if (policy.allowedHosts.length > 0) {
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    const allowed = policy.allowedHosts.some((h) => h.replace(/^\[|\]$/g, '') === host);
-    if (!allowed) {
+    if (!createRequestGuard(policy.allowedHosts, policy.allowFileUrls)(parsed.href)) {
       return `Host "${parsed.hostname}" is not in the MCP allowlist (${policy.allowedHosts.join(', ')}).`;
     }
   }
@@ -1587,8 +2106,7 @@ function checkMcpFinalUrls(reports: LayoutReport[], deps: McpServerDeps): string
       policy.allowedHosts.length > 0 &&
       (parsed.protocol === 'http:' || parsed.protocol === 'https:')
     ) {
-      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-      if (!policy.allowedHosts.some((h) => h.replace(/^\[|\]$/g, '') === host)) {
+      if (!createRequestGuard(policy.allowedHosts, policy.allowFileUrls)(parsed.href)) {
         return `the page redirected to host "${parsed.hostname}", which is not in the MCP allowlist (${policy.allowedHosts.join(', ')}); the report was discarded.`;
       }
     }
@@ -1775,6 +2293,25 @@ export async function handleMcpMessage(
             .slice(0, 50)
         : [];
 
+      const invalidSelector = ignoreSelectors
+        .map((sel) => ({ sel, error: checkSelectorSyntax(sel) }))
+        .find((entry) => entry.error);
+      if (invalidSelector) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `${toolName} rejected: invalid ignore selector ${JSON.stringify(invalidSelector.sel)} (${invalidSelector.error}).`,
+              },
+            ],
+          },
+        };
+      }
+
       const maxCls =
         typeof args.maxCls === 'number' && Number.isFinite(args.maxCls) && args.maxCls >= 0
           ? args.maxCls
@@ -1789,6 +2326,8 @@ export async function handleMcpMessage(
 
       try {
         const auditor = deps.auditUrl ?? auditUrlWithBrowser;
+        const policy = resolveMcpPolicy(deps);
+        const wantScreenshot = toolName === 'audit_url' && args.screenshot === true;
         const result = await auditor({
           url,
           viewports,
@@ -1796,6 +2335,11 @@ export async function handleMcpMessage(
           waitForClsMs,
           ...(checkA11y ? { checkA11y: true } : {}),
           ...(ignoreSelectors.length > 0 ? { ignoreSelectors } : {}),
+          ...(args.allowHttpErrors === true ? { allowHttpErrors: true } : {}),
+          ...(policy.allowedHosts.length > 0
+            ? { allowedHosts: policy.allowedHosts, allowFileUrls: policy.allowFileUrls }
+            : {}),
+          ...(wantScreenshot ? { captureScreenshot: true } : {}),
         });
 
         const finalUrlError = checkMcpFinalUrls(result.reports, deps);
@@ -1843,7 +2387,16 @@ export async function handleMcpMessage(
             id,
             result: {
               isError: false,
-              content: [{ type: 'text', text }],
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    snapshotFormat === 'json' || !result.warnings?.length
+                      ? text
+                      : `${text}\n\nwarnings:\n${result.warnings.map((w) => `- ${w}`).join('\n')}`,
+                },
+              ],
+              structuredContent: buildMcpStructuredResult(result, checkA11y),
             },
           };
         }
@@ -1860,21 +2413,29 @@ export async function handleMcpMessage(
             .join('\n\n'),
           MCP_MAX_TEXT_CHARS,
         );
+        const warningsText = result.warnings?.length
+          ? `\n\n## WARNINGS\n${result.warnings.map((w) => `- ${w}`).join('\n')}`
+          : '';
+        const content: Array<Record<string, unknown>> = [
+          {
+            type: 'text',
+            text: `${summary}${warningsText}\n\nStatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`,
+          },
+        ];
+        if (wantScreenshot) {
+          content.push(buildMcpScreenshotContent(result.screenshot, viewports));
+        }
         return {
           jsonrpc: '2.0',
           id,
           result: {
             isError: false,
-            content: [
-              {
-                type: 'text',
-                text: `${summary}\n\nStatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`,
-              },
-            ],
+            structuredContent: buildMcpStructuredResult(result, checkA11y),
+            content: content as Array<{ type: string; text: string }>,
           },
         };
       } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = firstLine(error instanceof Error ? error.message : String(error));
         return {
           jsonrpc: '2.0',
           id,
@@ -2066,7 +2627,7 @@ if (isDirectCliExecution()) {
       process.stderr.write(
         '[layout-scan] Error: --allowed-hosts requires a comma-separated list of hostnames.\n',
       );
-      process.exitCode = 1;
+      process.exitCode = EXIT_ERROR;
     } else {
       startMcpStdioServer(process.stdin, process.stdout, {
         ...(mcpArgs.includes('--allow-file-urls') ? { allowFileUrls: true } : {}),
@@ -2081,7 +2642,7 @@ if (isDirectCliExecution()) {
       (error: unknown) => {
         const msg = error instanceof Error ? error.message : String(error);
         process.stderr.write(`[layout-scan] Error: ${msg}\n`);
-        process.exitCode = 1;
+        process.exitCode = EXIT_ERROR;
       },
     );
   }

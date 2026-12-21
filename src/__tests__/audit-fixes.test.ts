@@ -127,7 +127,7 @@ describe('audit bug fixes', () => {
           throw new Error('net::ERR_CONNECTION_REFUSED');
         },
       });
-      expect(crashed.exitCode).toBe(1);
+      expect(crashed.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
       expect(crashed.stream).toBe('stderr');
       expect(crashed.output).toContain('ERR_CONNECTION_REFUSED');
 
@@ -149,7 +149,7 @@ describe('audit bug fixes', () => {
         expect(JSON.parse(fs.readFileSync(file, 'utf8')).runs[0].results).toHaveLength(1);
 
         const missing = await runCliAsync(['check', 'http://localhost:3000', '--output'], { auditUrl });
-        expect(missing.exitCode).toBe(1);
+        expect(missing.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
         expect(missing.output).toContain('Missing file path for --output');
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -385,7 +385,7 @@ describe('audit bug fixes', () => {
         method: 'initialize',
         params: { protocolVersion: '2099-01-01' },
       });
-      expect((res?.result as { protocolVersion: string }).protocolVersion).toBe('2025-06-18');
+      expect((res?.result as { protocolVersion: string }).protocolVersion).toBe('2025-11-25');
     });
 
     it('restricts audit_url to http/https by default with opt-in file:// and host allowlist', async () => {

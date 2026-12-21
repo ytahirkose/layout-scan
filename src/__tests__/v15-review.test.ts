@@ -358,7 +358,7 @@ describe('CLI: --viewport, --ignore, --baseline, --format github', () => {
     const bad = await runCliAsync(['check', 'http://localhost:3000', '--viewport', 'huge'], {
       auditUrl,
     });
-    expect(bad.exitCode).toBe(1);
+    expect(bad.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
     expect(bad.output).toContain('Invalid --viewport value: huge');
   });
 
@@ -376,13 +376,13 @@ describe('CLI: --viewport, --ignore, --baseline, --format github', () => {
       ['check', 'http://localhost:3000', '--baseline', baselineFile],
       { auditUrl },
     );
-    expect(missing.exitCode).toBe(1);
+    expect(missing.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
     expect(missing.output).toContain('baseline file not found');
 
     const noFile = await runCliAsync(['check', 'http://localhost:3000', '--update-baseline'], {
       auditUrl,
     });
-    expect(noFile.exitCode).toBe(1);
+    expect(noFile.exitCode).toBe(2);
     expect(noFile.output).toContain('--update-baseline requires --baseline');
 
     const update = await runCliAsync(
@@ -419,7 +419,7 @@ describe('CLI: --viewport, --ignore, --baseline, --format github', () => {
       ['check', 'http://localhost:3000', '--baseline', baselineFile],
       { auditUrl },
     );
-    expect(corrupt.exitCode).toBe(1);
+    expect(corrupt.exitCode).toBe(2);
     expect(corrupt.output).toContain('not a layout-scan report');
   });
 

@@ -1471,7 +1471,7 @@ describe('layout-scan', () => {
     expect(version.output.trim()).toBe('layout-scan v1.5.0');
 
     const bad = runCli(['--nope']);
-    expect(bad.exitCode).toBe(1);
+    expect(bad.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
     expect(bad.output).toContain('Unknown option: --nope');
   });
 
@@ -1555,7 +1555,7 @@ describe('layout-scan', () => {
     expect(parsed.overflow[0]?.selector).toBe('#bad-table');
 
     const missingUrl = await runCliAsync(['check']);
-    expect(missingUrl.exitCode).toBe(1);
+    expect(missingUrl.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
     expect(missingUrl.output).toContain('Missing target URL');
   });
 
@@ -1939,7 +1939,7 @@ describe('layout-scan', () => {
       'http://localhost:3000',
       '--screenshot',
     ]);
-    expect(missingPathRes.exitCode).toBe(1);
+    expect(missingPathRes.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
     expect(missingPathRes.output).toContain('Missing file path for --screenshot');
   });
 
@@ -2174,7 +2174,7 @@ describe('layout-scan', () => {
     await expect(expectNoLayoutBugs(mockPage, { maxCls: 0 })).rejects.toThrow(/## CLS/);
 
     const badCls = await runCliAsync(['check', 'http://localhost:3000', '--max-cls', '-0.1']);
-    expect(badCls.exitCode).toBe(1);
+    expect(badCls.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
     expect(badCls.output).toContain('Invalid --max-cls value: -0.1');
   });
 
@@ -2454,7 +2454,7 @@ describe('layout-scan', () => {
       'http://localhost:3000',
       '--format=xml',
     ]);
-    expect(badFormat.exitCode).toBe(1);
+    expect(badFormat.exitCode).toBe(2); // 1.6.0: usage/runtime errors exit 2
     expect(badFormat.output).toContain('Invalid --format value');
   });
 });

@@ -830,7 +830,7 @@ describe('v1.4.0 features & security audit fixes', () => {
           encoding: 'utf8',
           timeout: 5_000,
         });
-        expect(res.status).toBe(1);
+        expect(res.status).toBe(2); // 1.6.0: usage errors exit 2
         expect(res.stderr).toContain('--allowed-hosts requires');
       }
     });
