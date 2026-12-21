@@ -28,7 +28,21 @@ export interface GitHubPrCommentOptions {
   screenshotArtifactName?: string;
   /** Custom heading title prefix. Defaults to `'layout-scan'`. */
   title?: string;
+  /**
+   * Maximum findings per category listed in the diagnostics block (see `formatForAgent`).
+   * Defaults to unlimited (the `maxChars` cap still applies).
+   */
+  maxPerCategory?: number;
+  /**
+   * Maximum length of the whole comment in characters. GitHub rejects issue/PR comments longer
+   * than 65,536 characters, so the diagnostics block is truncated (the summary table is always
+   * kept) to stay under this limit. Defaults to `60000`.
+   */
+  maxChars?: number;
 }
+
+const DEFAULT_MAX_COMMENT_CHARS = 60_000;
+const MIN_MAX_COMMENT_CHARS = 2_000;
 
 function sanitizeInlineText(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
@@ -169,12 +183,31 @@ export function formatGitHubPrComment(
     lines.push('', `📎 Annotated screenshot saved as build artifact \`${screenshotArtifactName}\`.`);
   }
 
-  const agentDiagnostics = reportList.map((report) => formatForAgent(report)).join('\n\n');
-  const fence = pickSafeCodeFence(agentDiagnostics);
+  const fullDiagnostics = reportList
+    .map((report) => formatForAgent(report, { maxPerCategory: options.maxPerCategory }))
+    .join('\n\n');
+  const fence = pickSafeCodeFence(fullDiagnostics);
+  const rawMaxChars = options.maxChars;
+  const maxChars =
+    typeof rawMaxChars === 'number' && Number.isFinite(rawMaxChars)
+      ? Math.max(MIN_MAX_COMMENT_CHARS, Math.floor(rawMaxChars))
+      : DEFAULT_MAX_COMMENT_CHARS;
   const informationalSuffix = informational > 0 ? `, ${informational} informational` : '';
   const detailsSummary = anyFailed
     ? `Agent CSS Fixes & Diagnostics (${plural(totalIssues, 'issue')}${informationalSuffix})`
     : `Layout Scan Diagnostics (${plural(totalIssues, 'issue')}${informationalSuffix})`;
+
+  const head = lines.join('\n');
+  const wrapperLength =
+    head.length + `\n\n<details>\n<summary>${detailsSummary}</summary>\n\n${fence}text\n\n${fence}\n\n</details>`.length;
+  let agentDiagnostics = fullDiagnostics;
+  if (wrapperLength + agentDiagnostics.length > maxChars) {
+    const notice = `\n... diagnostics truncated (${fullDiagnostics.length} chars total) to fit the GitHub comment size limit; use --format json or sarif for the full report.`;
+    const budget = Math.max(0, maxChars - wrapperLength - notice.length);
+    const cut = fullDiagnostics.slice(0, budget);
+    const lastNewline = cut.lastIndexOf('\n');
+    agentDiagnostics = `${lastNewline > 0 ? cut.slice(0, lastNewline) : cut}${notice}`;
+  }
 
   lines.push(
     '',

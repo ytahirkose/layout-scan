@@ -442,3 +442,71 @@ describe('v1.6.0 contrast on dark color-scheme pages (B11)', () => {
     }
   });
 });
+
+function bigReport(count: number): LayoutReport {
+  const overflow = Array.from({ length: count }, (_, i) => ({
+    type: 'overflow' as const,
+    selector: `body > div.card.c${i} > div.inner`,
+    overflowPx: 10,
+    direction: 'right' as const,
+    rect: { left: 0, right: 385, width: 385 },
+    viewportWidth: 375,
+    message: `body > div.card.c${i} overflows the 375px viewport by +10px on the right edge.`,
+    suggestedFix: `Constrain width (max-width: 100%, min-width: 0 on flex/grid item) or fix horizontal offset on body > div.card.c${i} > div.inner.`,
+  }));
+  return {
+    url: 'http://localhost:3000/',
+    timestamp: 1,
+    viewport: { width: 375, height: 812 },
+    clsTotal: 0,
+    cls: [],
+    overflow,
+    sticky: [],
+    stacking: [],
+    touchTargets: [],
+    contrast: [],
+    totalIssues: count,
+  };
+}
+
+describe('v1.6.0 bounded agent output (B9)', () => {
+  it('formatForAgent caps findings per category and says how many were omitted', () => {
+    const text = formatForAgent(bigReport(5000), { maxPerCategory: 10 });
+    expect(text.split('\n').filter((l) => l.startsWith('- body'))).toHaveLength(10);
+    expect(text).toContain('... and 4990 more');
+    expect(text).toContain('5000 issue(s)');
+    // Default stays unlimited (backwards compatible).
+    expect(formatForAgent(bigReport(30)).split('\n').filter((l) => l.startsWith('- body'))).toHaveLength(30);
+  });
+
+  it('formatGitHubPrComment stays under GitHub\'s 65,536-char comment limit by default', async () => {
+    const { formatGitHubPrComment } = await import('../index');
+    const md = formatGitHubPrComment(bigReport(5000));
+    expect(md.length).toBeLessThanOrEqual(60_000);
+    expect(md).toContain('| 375x812 |');
+    expect(md).toContain('diagnostics truncated');
+    expect(md.trim().endsWith('</details>')).toBe(true);
+    expect(formatGitHubPrComment(bigReport(5000), { maxChars: 10_000 }).length).toBeLessThanOrEqual(10_000);
+  });
+
+  it('MCP audit_url lists at most 25 findings per category and caps text at 60k chars', async () => {
+    const auditUrl = async () => ({ url: 'http://localhost:3000/', passed: false, maxCls: 0.1, reports: [bigReport(5000)] });
+    const call = (extra: Record<string, unknown>) =>
+      handleMcpMessage(
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'audit_url', arguments: { url: 'http://localhost:3000', ...extra } } },
+        { auditUrl },
+      );
+    const text = ((await call({}))?.result as { content: Array<{ text: string }> }).content[0]?.text ?? '';
+    expect(text.split('\n').filter((l) => l.startsWith('- body'))).toHaveLength(25);
+    expect(text).toContain('Status: FAIL');
+    const huge = ((await call({ maxPerCategory: 100000 }))?.result as { content: Array<{ text: string }> }).content[0]?.text ?? '';
+    expect(huge.length).toBeLessThan(61_000);
+    expect(huge).toContain('output truncated');
+  });
+
+  it('expectNoLayoutBugs failure messages are capped', async () => {
+    const { expectNoLayoutBugs } = await import('../playwright');
+    const page = { evaluate: async () => bigReport(5000), url: () => 'http://localhost:3000/' };
+    await expect(expectNoLayoutBugs(page as never)).rejects.toThrow(/\.\.\. and 4975 more/);
+  });
+});

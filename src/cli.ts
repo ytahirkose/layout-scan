@@ -107,6 +107,19 @@ export interface McpServerDeps {
 const MOBILE_VIEWPORT: ViewportSpec = { name: 'mobile', width: 375, height: 812 };
 const DESKTOP_VIEWPORT: ViewportSpec = { name: 'desktop', width: 1280, height: 800 };
 
+/** Default findings per category listed by the MCP `audit_url` tool. */
+const MCP_DEFAULT_MAX_PER_CATEGORY = 25;
+/** Hard cap on MCP tool text so one call cannot flood an agent's context window. */
+const MCP_MAX_TEXT_CHARS = 60_000;
+
+function capText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const notice = `\n... output truncated (${text.length} chars total); call get_layout_snapshot or lower maxPerCategory for a compact view.`;
+  const cut = text.slice(0, Math.max(0, maxChars - notice.length));
+  const lastNewline = cut.lastIndexOf('\n');
+  return `${lastNewline > 0 ? cut.slice(0, lastNewline) : cut}${notice}`;
+}
+
 /** Upper bound for MCP-supplied `waitForClsMs`, so one tool call cannot hang the server. */
 const MAX_MCP_WAIT_FOR_CLS_MS = 30_000;
 const MIN_VIEWPORT_PX = 100;
@@ -1352,6 +1365,13 @@ const MCP_TOOLS = [
           description:
             'Fail on WCAG 2.2 touch-target and color-contrast findings in addition to geometry/CLS checks.',
         },
+        maxPerCategory: {
+          type: 'number',
+          default: 25,
+          minimum: 1,
+          description:
+            'Maximum findings listed per category (counts and the PASS/FAIL verdict always use every finding). The text is also capped at 60000 characters.',
+        },
       },
       required: ['url'],
     },
@@ -1780,7 +1800,7 @@ export async function handleMcpMessage(
                     maxCls: result.maxCls,
                     snapshots: snapshots.map((s) => JSON.parse(s) as unknown),
                   })
-              : `${snapshots.join('\n\n')}\n\nstatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`;
+              : `${capText(snapshots.join('\n\n'), MCP_MAX_TEXT_CHARS)}\n\nstatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`;
 
           return {
             jsonrpc: '2.0',
@@ -1792,7 +1812,18 @@ export async function handleMcpMessage(
           };
         }
 
-        const summary = result.reports.map((r) => formatForAgent(r)).join('\n\n');
+        const auditMaxPerCategory =
+          typeof args.maxPerCategory === 'number' &&
+          Number.isFinite(args.maxPerCategory) &&
+          args.maxPerCategory >= 1
+            ? Math.floor(args.maxPerCategory)
+            : MCP_DEFAULT_MAX_PER_CATEGORY;
+        const summary = capText(
+          result.reports
+            .map((r) => formatForAgent(r, { maxPerCategory: auditMaxPerCategory }))
+            .join('\n\n'),
+          MCP_MAX_TEXT_CHARS,
+        );
         return {
           jsonrpc: '2.0',
           id,

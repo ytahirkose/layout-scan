@@ -28,6 +28,9 @@ import type {
   PlaywrightAuditOptions,
 } from './types';
 
+/** Findings listed per category in `expectNoLayoutBugs` failure messages. */
+const EXPECT_MESSAGE_MAX_PER_CATEGORY = 25;
+
 /**
  * Configuration options for `captureAnnotatedScreenshot`.
  */
@@ -68,7 +71,10 @@ export async function expectNoLayoutBugs(
   };
 
   if (isLayoutReportFailing(report, verdictOptions)) {
-    throw new Error(`Layout bugs detected:\n\n${formatForAgent(report)}`);
+    // Cap the listing so huge pages do not produce multi-megabyte test failure messages.
+    throw new Error(
+      `Layout bugs detected:\n\n${formatForAgent(report, { maxPerCategory: EXPECT_MESSAGE_MAX_PER_CATEGORY })}`,
+    );
   }
 
   return report;
