@@ -89,7 +89,9 @@ export function formatForAgent(report: LayoutReport): string {
       const severityPrefix = item.severity === 'error' ? '[ERROR] ' : '[WARN] ';
       const crowdInfo = item.crowded
         ? ` | crowded near ${item.nearestNeighborSelector} (gap ${item.nearestNeighborGapPx}px)`
-        : '';
+        : item.spacingException
+          ? ' | WCAG AA ok via 24px spacing exception'
+          : '';
       lines.push(
         `- ${severityPrefix}${item.selector} | ${item.width}x${item.height}px (< ${item.minRequired}px)${crowdInfo}${formatReactTag(item.reactSource)}`,
         `  fix: ${item.suggestedFix}`,

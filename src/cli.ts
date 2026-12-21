@@ -230,6 +230,7 @@ When diagnosing z-index traps, broken position: sticky, horizontal overflow, or 
 2. Run \`npx layout-scan check <url>\`, \`expectNoLayoutBugs(page)\` from \`layout-scan/playwright\`, or \`scanLayout()\` + \`formatForAgent(report)\`.
 3. Read the exact root cause (e.g. ancestor \`transform\`/\`backdrop-filter\`/\`isolation\` creating a stacking context, ancestor \`overflow: hidden\` blocking \`sticky\`, or unclipped overflowing element) and apply the minimal root-cause CSS fix.
 4. For broken \`sticky\`, prefer \`overflow: clip\` instead of \`overflow: hidden\`.
+5. Exclude third-party widgets with \`--ignore <selector>\` (or \`ignoreSelectors\`) instead of hiding them; with \`--baseline <file>\`, fix only the NEW findings and never regenerate the baseline to make CI pass.
 `;
 
 /**

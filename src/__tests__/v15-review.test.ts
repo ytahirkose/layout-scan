@@ -624,3 +624,28 @@ describe('MCP hardening and new arguments', () => {
     }
   });
 });
+
+describe('formatForAgent spacing exception note', () => {
+  it('marks well-spaced undersized targets as AA-passing', async () => {
+    const { formatForAgent } = await import('../index');
+    const text = formatForAgent(
+      report({
+        totalIssues: 1,
+        touchTargets: [
+          {
+            type: 'touch-target',
+            selector: '#lonely',
+            width: 16,
+            height: 16,
+            minRequired: 44,
+            severity: 'warning',
+            spacingException: true,
+            message: 'm',
+            suggestedFix: 'f',
+          },
+        ],
+      }),
+    );
+    expect(text).toContain('[WARN] #lonely | 16x16px (< 44px) | WCAG AA ok via 24px spacing exception');
+  });
+});
