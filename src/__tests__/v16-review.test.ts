@@ -400,3 +400,45 @@ describe('v1.6.0 content & document overflow (B7)', () => {
     expect(report.overflow).toHaveLength(0);
   });
 });
+
+describe('v1.6.0 contrast on dark color-scheme pages (B11)', () => {
+  beforeEach(() => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '';
+    setViewport(1280);
+  });
+  afterEach(() => {
+    document.head.innerHTML = '';
+  });
+
+  const scanText = async (color: string) => {
+    const { findLowContrastElements } = await import('../index');
+    document.body.innerHTML = `<p id="t" style="color:${color}">Default dark-mode text</p>`;
+    mockRect(document.getElementById('t') as HTMLElement, { width: 300, height: 20 });
+    return findLowContrastElements();
+  };
+
+  it('does not report light text with no background as white-on-white on dark-scheme pages', async () => {
+    document.head.innerHTML = '<meta name="color-scheme" content="dark">';
+    expect(await scanText('#ffffff')).toEqual([]);
+    // Dark text on the dark canvas is a real problem and is still reported.
+    const dark = await scanText('#222222');
+    expect(dark).toHaveLength(1);
+    expect(dark[0]?.backgroundColor).toBe('#121212');
+    expect(document.querySelectorAll('[data-layout-scan-ignore]')).toHaveLength(0);
+  });
+
+  it('keeps the white canvas for light pages and light-preferring "light dark" pages', async () => {
+    expect(await scanText('#ffffff')).toHaveLength(1);
+    document.head.innerHTML = '<meta name="color-scheme" content="light dark">';
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: false, media: query })) as unknown as typeof window.matchMedia;
+    try {
+      expect(await scanText('#ffffff')).toHaveLength(1);
+      window.matchMedia = ((query: string) => ({ matches: query.includes('dark'), media: query })) as unknown as typeof window.matchMedia;
+      expect(await scanText('#ffffff')).toEqual([]);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+});

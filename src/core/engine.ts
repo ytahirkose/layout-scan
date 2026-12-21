@@ -2414,6 +2414,64 @@ export function createLayoutEngine() {
     return opacity;
   };
 
+  const WHITE_CANVAS: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
+  /** Chromium's dark-scheme `Canvas` color, used if the system color cannot be resolved. */
+  const DARK_CANVAS: RgbaColor = { r: 18, g: 18, b: 18, a: 1 };
+  const canvasColorCache = new WeakMap<ScanContext, RgbaColor>();
+
+  const prefersDarkScheme = (): boolean => {
+    try {
+      return typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches === true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Resolves the page canvas color behind elements without any opaque background. Light pages
+   * use white; pages that opt into a dark color scheme (`color-scheme` on `:root` or
+   * `<meta name="color-scheme">`) get the browser's dark `Canvas` color, so default dark-mode
+   * text is not reported as "white on white". Cached per scan.
+   */
+  const resolveCanvasColor = (ctx: ScanContext): RgbaColor => {
+    const cached = canvasColorCache.get(ctx);
+    if (cached) return cached;
+    let result = WHITE_CANVAS;
+    try {
+      const root = document.documentElement;
+      const rootStyle = root ? ctx.getStyle(root) : null;
+      const cssScheme = rootStyle ? readStyleProperty(rootStyle, 'color-scheme') : '';
+      const meta = document.querySelector('meta[name="color-scheme" i]');
+      const metaScheme = meta?.getAttribute('content') ?? '';
+      const scheme = cssScheme && cssScheme !== 'normal' ? cssScheme : metaScheme;
+      const tokens = scheme.toLowerCase().split(/\s+/).filter(Boolean);
+      const hasDark = tokens.includes('dark');
+      const hasLight = tokens.includes('light');
+      const usesDark = hasDark && (!hasLight || prefersDarkScheme());
+      if (usesDark && root) {
+        result = DARK_CANVAS;
+        // Read the exact system color through a temporary, ignored, invisible probe element.
+        const probe = document.createElement('div');
+        probe.setAttribute('data-layout-scan-ignore', 'true');
+        probe.setAttribute('aria-hidden', 'true');
+        probe.style.cssText =
+          'position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;background-color:Canvas';
+        try {
+          root.appendChild(probe);
+          const resolved = parseCssColor(getComputedStyle(probe).backgroundColor);
+          if (resolved && resolved.a >= 1) result = resolved;
+        } finally {
+          probe.remove();
+        }
+      }
+    } catch {
+      result = WHITE_CANVAS;
+    }
+    canvasColorCache.set(ctx, result);
+    return result;
+  };
+
   const inspectContrastForElement = (
     el: Element,
     style: CSSStyleDeclaration,
@@ -2464,10 +2522,10 @@ export function createLayoutEngine() {
       hops++;
     }
 
-    // Default canvas fallback is opaque white (#ffffff).
+    // Canvas fallback: white, or the dark `Canvas` color on pages using a dark color scheme.
     let compositedBg: RgbaColor = hasOpaqueLayer
       ? { r: 0, g: 0, b: 0, a: 0 }
-      : { r: 255, g: 255, b: 255, a: 1 };
+      : { ...resolveCanvasColor(ctx) };
 
     for (let i = bgLayers.length - 1; i >= 0; i--) {
       const layer = bgLayers[i]!;
