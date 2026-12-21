@@ -6,20 +6,30 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [20, 22]
+        node-version: [20, 22, 24]
 
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      - run: npm install
+          cache: npm
+      - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - name: Smoke-test the built CLI and package contents
+        run: |
+          node dist/cli.cjs --version
+          node -e "const m=require('./dist/index.cjs');if(typeof m.scanLayout!=='function'||typeof m.compareWithBaseline!=='function')process.exit(1)"
+          npm pack --dry-run
