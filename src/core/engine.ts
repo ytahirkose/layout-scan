@@ -305,7 +305,40 @@ export function createLayoutEngine() {
     return rawClass.trim().split(/\s+/).filter(Boolean).slice(0, 2);
   };
 
-  const getSelectorPath = (el: Element | null | undefined, shadowHops = 0): string => {
+  interface SiblingIndex {
+    tagCounts: Map<string, number>;
+    signatureCounts: Map<string, number>;
+    positions: Map<Element, number>;
+  }
+
+  /** Per-scan cache of sibling statistics, keyed by parent node (avoids O(n^2) selector builds). */
+  type SiblingCache = WeakMap<Node, SiblingIndex>;
+
+  const classSignature = (tagName: string, classList: readonly string[]): string =>
+    `${tagName}|${classList.join(' ')}`;
+
+  const buildSiblingIndex = (container: ParentNode & Node): SiblingIndex => {
+    const tagCounts = new Map<string, number>();
+    const signatureCounts = new Map<string, number>();
+    const positions = new Map<Element, number>();
+    const children = container.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child) continue;
+      const tagCount = (tagCounts.get(child.tagName) ?? 0) + 1;
+      tagCounts.set(child.tagName, tagCount);
+      positions.set(child, tagCount);
+      const sig = classSignature(child.tagName, getClassPrefix(child));
+      signatureCounts.set(sig, (signatureCounts.get(sig) ?? 0) + 1);
+    }
+    return { tagCounts, signatureCounts, positions };
+  };
+
+  const getSelectorPath = (
+    el: Element | null | undefined,
+    shadowHops = 0,
+    siblingCache?: SiblingCache,
+  ): string => {
     if (!el) return 'unknown';
 
     const parts: string[] = [];
@@ -334,23 +367,18 @@ export function createLayoutEngine() {
         tag !== 'html' &&
         tag !== 'body'
       ) {
-        const sameTagSiblings = Array.from(siblingContainer.children).filter(
-          (child) => child.tagName === current?.tagName,
-        );
+        let index = siblingCache?.get(siblingContainer);
+        if (!index) {
+          index = buildSiblingIndex(siblingContainer);
+          siblingCache?.set(siblingContainer, index);
+        }
         const hasDuplicateSiblingSegment =
           classList.length === 0
-            ? sameTagSiblings.length > 1
-            : sameTagSiblings.filter((child) => {
-                const siblingClasses = getClassPrefix(child);
-                return (
-                  siblingClasses.length === classList.length &&
-                  siblingClasses.every((cls, idx) => cls === classList[idx])
-                );
-              }).length > 1;
+            ? (index.tagCounts.get(current.tagName) ?? 0) > 1
+            : (index.signatureCounts.get(classSignature(current.tagName, classList)) ?? 0) > 1;
 
         if (hasDuplicateSiblingSegment) {
-          const index = sameTagSiblings.indexOf(current) + 1;
-          segment += `:nth-of-type(${index})`;
+          segment += `:nth-of-type(${index.positions.get(current) ?? 1})`;
         }
       }
 
@@ -365,7 +393,7 @@ export function createLayoutEngine() {
     const host = getShadowHost(rootNode);
     if (host && shadowHops < 8) {
       // `>>>` marks an open shadow-root boundary (resolved by the screenshot overlay helper).
-      return `${getSelectorPath(host, shadowHops + 1)} >>> ${localPath}`;
+      return `${getSelectorPath(host, shadowHops + 1, siblingCache)} >>> ${localPath}`;
     }
     return localPath;
   };
@@ -620,6 +648,7 @@ export function createLayoutEngine() {
     const rectCache = new WeakMap<Element, DOMRect | null>();
     const selectorCache = new WeakMap<Element, string>();
     const reactCache = new WeakMap<Element, ReactSourceInfo | undefined>();
+    const siblingCache: SiblingCache = new WeakMap();
 
     const getStyle = (el: Element): CSSStyleDeclaration | null => {
       if (styleCache.has(el)) return styleCache.get(el) ?? null;
@@ -644,7 +673,7 @@ export function createLayoutEngine() {
 
     const getSelector = (el: Element): string => {
       if (selectorCache.has(el)) return selectorCache.get(el) as string;
-      const sel = getSelectorPath(el);
+      const sel = getSelectorPath(el, 0, siblingCache);
       selectorCache.set(el, sel);
       return sel;
     };

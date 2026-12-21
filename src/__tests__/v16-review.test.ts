@@ -186,3 +186,67 @@ describe('v1.6.0 security: get_ci_guard code generation (B3)', () => {
     expect(text).toContain('page.goto("http://localhost:3000"');
   });
 });
+
+describe('v1.6.0 perf: selector generation on wide sibling lists (B10)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    setViewport(1280);
+  });
+
+  it('keeps selectors identical for duplicate/unique sibling shapes', async () => {
+    const { getSelectorPath } = await import('../index');
+    document.body.innerHTML = `
+      <ul id="list"><li class="a">1</li><li class="a">2</li><li class="b">3</li><li>4</li><li>5</li></ul>
+      <section><p>x</p><div class="x y z">y</div><div class="x y">z</div><span>s</span></section>`;
+    const lis = Array.from(document.querySelectorAll('li'));
+    expect(lis.map((li) => getSelectorPath(li))).toEqual([
+      '#list > li.a:nth-of-type(1)',
+      '#list > li.a:nth-of-type(2)',
+      '#list > li.b',
+      '#list > li:nth-of-type(4)',
+      '#list > li:nth-of-type(5)',
+    ]);
+    const divs = Array.from(document.querySelectorAll('section > div'));
+    expect(divs.map((d) => getSelectorPath(d))).toEqual([
+      'body > section > div.x.y:nth-of-type(1)',
+      'body > section > div.x.y:nth-of-type(2)',
+    ]);
+  });
+
+  it('reads each parent child list once per scan instead of once per finding (O(n), not O(n^2))', () => {
+    const count = 1500;
+    const main = document.createElement('main');
+    for (let i = 0; i < count; i++) {
+      const button = document.createElement('button');
+      button.className = `btn b${i}`;
+      button.textContent = 'x';
+      mockRect(button, { left: (i % 40) * 30, top: Math.floor(i / 40) * 30, width: 10, height: 10 });
+      main.appendChild(button);
+    }
+    mockRect(main, { width: 1200, height: 1200 });
+    document.body.appendChild(main);
+
+    let childrenReads = 0;
+    const proto = Object.getPrototypeOf(main) as object;
+    let descriptorOwner: object | null = proto;
+    let descriptor: PropertyDescriptor | undefined;
+    while (descriptorOwner && !descriptor) {
+      descriptor = Object.getOwnPropertyDescriptor(descriptorOwner, 'children');
+      descriptorOwner = Object.getPrototypeOf(descriptorOwner) as object | null;
+    }
+    const getter = descriptor?.get;
+    expect(getter).toBeTypeOf('function');
+    Object.defineProperty(main, 'children', {
+      configurable: true,
+      get() {
+        childrenReads++;
+        return (getter as () => HTMLCollection).call(this);
+      },
+    });
+
+    const report = scanLayout({ checkContrast: false, minTouchTargetPx: 24 });
+    expect(report.touchTargets?.length).toBe(count);
+    // Old implementation: one full child-list scan per reported element (>= 1500 reads).
+    expect(childrenReads).toBeLessThan(10);
+  });
+});
