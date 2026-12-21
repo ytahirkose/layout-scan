@@ -21,6 +21,52 @@ export interface BaselineVerdict {
   newBlockingIssues: number;
   /** Full per-viewport diff (added / resolved / unchanged per category). */
   setDiff: LayoutReportSetDiff;
+  /** New blocking findings per current viewport (`WIDTHxHEIGHT`), in report order. Since `1.6.0`. */
+  perViewport: Array<{ viewport: string; newBlockingIssues: number; matchedBaseline: boolean }>;
+}
+
+/**
+ * Which current findings already existed in the baseline (by object identity, as returned by
+ * `diffLayoutReportsByViewport`) plus the viewports whose CLS did not regress. Used by the
+ * baseline-aware output formatters (`formatGitHubAnnotations`, `formatSarif`,
+ * `formatGitHubPrComment`). @internal
+ */
+export interface BaselineKnownFindings {
+  known: Set<object>;
+  clsKnownViewports: Set<string>;
+  matchedViewports: Set<string>;
+}
+
+/** @internal */
+export function collectBaselineKnownFindings(setDiff: LayoutReportSetDiff): BaselineKnownFindings {
+  const known = new Set<object>();
+  const clsKnownViewports = new Set<string>();
+  const matchedViewports = new Set<string>();
+  for (const { viewport, diff } of setDiff.diffs) {
+    matchedViewports.add(viewport);
+    for (const list of [
+      diff.overflow.unchanged,
+      diff.sticky.unchanged,
+      diff.stacking.unchanged,
+      diff.touchTargets.unchanged,
+      diff.contrast.unchanged,
+    ] as object[][]) {
+      for (const issue of list) known.add(issue);
+    }
+    if (!diff.clsRegressed) clsKnownViewports.add(viewport);
+  }
+  return { known, clsKnownViewports, matchedViewports };
+}
+
+/** @internal True when `issue` (from a report at `viewport`) already existed in the baseline. */
+export function isKnownBaselineFinding(
+  findings: BaselineKnownFindings,
+  issue: object,
+  viewport: string,
+  isCls: boolean,
+): boolean {
+  if (isCls) return findings.clsKnownViewports.has(viewport);
+  return findings.known.has(issue);
 }
 
 function isReportLike(value: unknown): value is LayoutReport {
@@ -80,6 +126,7 @@ export function compareWithBaseline(
   const setDiff = diffLayoutReportsByViewport(baselines, currents, options);
   const verdict: LayoutVerdictOptions = { maxCls: options.maxCls, failOn: options.failOn };
   let newBlockingIssues = 0;
+  const perViewportCounts = new Map<LayoutReport, number>();
 
   for (const { diff } of setDiff.diffs) {
     const current = currents.find(
@@ -98,11 +145,22 @@ export function compareWithBaseline(
       cls: diff.clsRegressed ? current.cls : [],
       clsTotal: diff.clsRegressed ? current.clsTotal : 0,
     };
-    newBlockingIssues += countBlockingIssues(onlyNew, verdict);
+    const count = countBlockingIssues(onlyNew, verdict);
+    perViewportCounts.set(current, count);
+    newBlockingIssues += count;
   }
   for (const report of setDiff.unmatchedCurrent) {
-    newBlockingIssues += countBlockingIssues(report, verdict);
+    const count = countBlockingIssues(report, verdict);
+    perViewportCounts.set(report, count);
+    newBlockingIssues += count;
   }
 
-  return { passed: newBlockingIssues === 0, newBlockingIssues, setDiff };
+  const unmatched = new Set(setDiff.unmatchedCurrent);
+  const perViewport = currents.map((report) => ({
+    viewport: `${report.viewport.width}x${report.viewport.height}`,
+    newBlockingIssues: perViewportCounts.get(report) ?? 0,
+    matchedBaseline: !unmatched.has(report),
+  }));
+
+  return { passed: newBlockingIssues === 0, newBlockingIssues, setDiff, perViewport };
 }

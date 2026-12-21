@@ -1,6 +1,12 @@
 import { normalizeSourceArtifact } from './sarif';
 import { safeReactSource } from './text-safety';
 import { isClsOverThreshold, type LayoutVerdictOptions } from './verdict';
+import {
+  collectBaselineKnownFindings,
+  isKnownBaselineFinding,
+  type BaselineKnownFindings,
+} from './baseline';
+import type { LayoutReportSetDiff } from './diff';
 import type { LayoutReport, ReactSourceInfo } from '../types';
 
 /**
@@ -25,6 +31,12 @@ export interface GitHubAnnotationsOptions {
    * per step and 50 per job). Defaults to `50`.
    */
   maxAnnotations?: number;
+  /**
+   * Baseline diff (e.g. `compareWithBaseline(...).setDiff`). Findings that already existed in the
+   * baseline are emitted as `::notice` with a `(baseline)` title suffix, so only NEW findings
+   * show up as errors/warnings. Since `1.6.0`.
+   */
+  baseline?: LayoutReportSetDiff;
 }
 
 type AnnotationLevel = 'error' | 'warning' | 'notice';
@@ -68,7 +80,11 @@ function fileProperties(rawSource: ReactSourceInfo | undefined, srcRoot?: string
   return parts.join(',');
 }
 
-function collect(report: LayoutReport, options: GitHubAnnotationsOptions): Annotation[] {
+function collect(
+  report: LayoutReport,
+  options: GitHubAnnotationsOptions,
+  knownFindings?: BaselineKnownFindings,
+): Annotation[] {
   const failOn = options.failOn ?? {};
   const maxCls = options.maxCls ?? 0.1;
   const vp = `${report.viewport.width}x${report.viewport.height}`;
@@ -130,6 +146,23 @@ function collect(report: LayoutReport, options: GitHubAnnotationsOptions): Annot
       reactSource: item.reactSource,
     });
   }
+  if (knownFindings) {
+    const issueOrder: Array<{ issue: object; cls: boolean }> = [
+      ...report.overflow.map((issue) => ({ issue, cls: false })),
+      ...report.sticky.map((issue) => ({ issue, cls: false })),
+      ...report.stacking.map((issue) => ({ issue, cls: false })),
+      ...report.cls.map((issue) => ({ issue, cls: true })),
+      ...(report.touchTargets ?? []).map((issue) => ({ issue, cls: false })),
+      ...(report.contrast ?? []).map((issue) => ({ issue, cls: false })),
+    ];
+    issueOrder.forEach(({ issue, cls }, i) => {
+      const annotation = out[i];
+      if (annotation && isKnownBaselineFinding(knownFindings, issue, vp, cls)) {
+        annotation.level = 'notice';
+        annotation.title = `${annotation.title} (baseline)`;
+      }
+    });
+  }
   return out;
 }
 
@@ -158,7 +191,8 @@ export function formatGitHubAnnotations(
       ? Math.floor(options.maxAnnotations)
       : 50;
 
-  const all = list.flatMap((report) => collect(report, options));
+  const knownFindings = options.baseline ? collectBaselineKnownFindings(options.baseline) : undefined;
+  const all = list.flatMap((report) => collect(report, options, knownFindings));
   // Stable sort: errors first, keeping detector order within a level.
   const sorted = all
     .map((a, i) => ({ a, i }))

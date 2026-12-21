@@ -943,6 +943,7 @@ function parseCheckArgs(argv: string[]):
       ignoreSelectors: string[];
       baselinePath?: string;
       updateBaseline: boolean;
+      maxPerCategory?: number;
     }
   | { ok: false; error: string } {
   let url: string | undefined;
@@ -961,6 +962,7 @@ function parseCheckArgs(argv: string[]):
   const ignoreSelectors: string[] = [];
   let baselinePath: string | undefined;
   let updateBaseline = false;
+  let maxPerCategory: number | undefined;
 
   const readValue = (
     arg: string,
@@ -1083,6 +1085,14 @@ function parseCheckArgs(argv: string[]):
       baselinePath = value.trim();
     } else if (arg === '--update-baseline') {
       updateBaseline = true;
+    } else if (arg === '--max-per-category' || arg.startsWith('--max-per-category=')) {
+      const { value, nextIndex } = readValue(arg, '--max-per-category', i);
+      i = nextIndex;
+      const num = Number(value);
+      if (!value || !Number.isInteger(num) || num < 1) {
+        return { ok: false, error: `Invalid --max-per-category value: ${String(value ?? '')} (expected an integer >= 1)` };
+      }
+      maxPerCategory = num;
     } else if (arg.startsWith('-')) {
       return { ok: false, error: `Unknown check option: ${arg}` };
     } else if (!url) {
@@ -1133,6 +1143,7 @@ function parseCheckArgs(argv: string[]):
     ignoreSelectors,
     baselinePath,
     updateBaseline,
+    ...(maxPerCategory !== undefined ? { maxPerCategory } : {}),
   };
 }
 
@@ -1203,6 +1214,7 @@ export async function runCliAsync(
     let passed = result.passed;
     let baselineSection = '';
     let baselineDiagnostics = '';
+    let comparison: ReturnType<typeof compareWithBaseline> | undefined;
 
     if (parsed.baselinePath) {
       const baselineFile = path.resolve(parsed.baselinePath);
@@ -1234,7 +1246,7 @@ export async function runCliAsync(
               : `failed to read --baseline file: ${error instanceof Error ? error.message : String(error)}`;
           return { exitCode: 1, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
         }
-        const comparison = compareWithBaseline(baselineReports, result.reports, {
+        comparison = compareWithBaseline(baselineReports, result.reports, {
           maxCls: result.maxCls,
           failOn,
         });
@@ -1250,20 +1262,38 @@ export async function runCliAsync(
       }
     }
 
+    const baselineJson = comparison
+      ? {
+          file: parsed.baselinePath,
+          passed: comparison.passed,
+          newBlockingIssues: comparison.newBlockingIssues,
+          perViewport: comparison.perViewport,
+        }
+      : undefined;
     const output =
       parsed.format === 'github'
         ? `${formatGitHubAnnotations(result.reports, {
             maxCls: result.maxCls,
             failOn,
             srcRoot: process.cwd(),
+            ...(comparison ? { baseline: comparison.setDiff } : {}),
           })}\n`
         : parsed.format === 'sarif'
-        ? `${JSON.stringify(formatSarif(result.reports, { srcRoot: process.cwd() }), null, 2)}\n`
+        ? `${JSON.stringify(
+            formatSarif(result.reports, {
+              srcRoot: process.cwd(),
+              ...(comparison ? { baseline: comparison.setDiff } : {}),
+            }),
+            null,
+            2,
+          )}\n`
         : parsed.format === 'pr-comment' || parsed.prComment
           ? `${formatGitHubPrComment(result.reports, {
               url: result.url || parsed.url,
               maxCls: result.maxCls,
               ...(parsed.checkA11y ? { failOn: { touchTargets: true, contrast: true } } : {}),
+              ...(comparison ? { baseline: comparison } : {}),
+              ...(parsed.maxPerCategory !== undefined ? { maxPerCategory: parsed.maxPerCategory } : {}),
               screenshotUrl: parsed.screenshotUrl,
               screenshotArtifactName:
                 !parsed.screenshotUrl && parsed.screenshotPath
@@ -1272,11 +1302,17 @@ export async function runCliAsync(
             })}\n`
           : parsed.format === 'json' || parsed.json
             ? `${JSON.stringify(
-                result.reports.length === 1 ? result.reports[0] : result,
+                baselineJson
+                  ? { ...result, passed, baseline: baselineJson }
+                  : result.reports.length === 1
+                    ? result.reports[0]
+                    : result,
                 null,
                 2,
               )}\n`
-            : `${result.reports.map((r) => formatForAgent(r)).join('\n\n')}\n${baselineSection}`;
+            : `${result.reports
+                .map((r) => formatForAgent(r, { maxPerCategory: parsed.maxPerCategory }))
+                .join('\n\n')}\n${baselineSection}`;
 
     const exitCode = passed ? 0 : 1;
 

@@ -510,3 +510,82 @@ describe('v1.6.0 bounded agent output (B9)', () => {
     await expect(expectNoLayoutBugs(page as never)).rejects.toThrow(/\.\.\. and 4975 more/);
   });
 });
+
+describe('v1.6.0 baseline-aware output formats (B4)', () => {
+  const makeReport = (selectors: string[]): LayoutReport => ({
+    ...bigReport(0),
+    overflow: selectors.map((selector) => ({
+      type: 'overflow' as const,
+      selector,
+      overflowPx: 10,
+      direction: 'right' as const,
+      rect: { left: 0, right: 385, width: 385 },
+      viewportWidth: 375,
+      message: `${selector} overflows`,
+      suggestedFix: 'fix',
+    })),
+    totalIssues: selectors.length,
+  });
+
+  const run = async (format: string, current: string[], baseline: string[]) => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { runCliAsync } = await import('../cli');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-bl-'));
+    const file = path.join(dir, 'baseline.json');
+    fs.writeFileSync(file, JSON.stringify({ url: 'http://localhost:3000/', passed: false, maxCls: 0.1, reports: [makeReport(baseline)] }));
+    const report = makeReport(current);
+    try {
+      return await runCliAsync(['check', 'http://localhost:3000', '--baseline', file, '--format', format], {
+        auditUrl: async () => ({ url: 'http://localhost:3000/', passed: report.overflow.length === 0, maxCls: 0.1, reports: [report] }),
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('pr-comment follows the baseline verdict and shows a New column', async () => {
+    const pass = await run('pr-comment', ['#old'], ['#old']);
+    expect(pass.exitCode).toBe(0);
+    expect(pass.output).toContain('## ✅ layout-scan Passed');
+    expect(pass.output).toContain('| New |');
+    expect(pass.output).toContain('**Baseline:** 0 new blocking issues');
+    const fail = await run('pr-comment', ['#old', '#new'], ['#old']);
+    expect(fail.exitCode).toBe(1);
+    expect(fail.output).toContain('## ❌ layout-scan Failed');
+    expect(fail.output).toMatch(/\| 1 \| ❌ Fail \|/);
+  });
+
+  it('github annotations downgrade known findings to notices', async () => {
+    const res = await run('github', ['#old', '#new'], ['#old']);
+    const lines = res.output.trim().split('\n');
+    expect(lines.find((l) => l.includes('#new'))).toMatch(/^::error /);
+    expect(lines.find((l) => l.includes('#old'))).toMatch(/^::notice .*\(baseline\)/);
+  });
+
+  it('sarif results carry baselineState', async () => {
+    const res = await run('sarif', ['#old', '#new'], ['#old']);
+    const sarif = JSON.parse(res.output) as { runs: Array<{ results: Array<{ baselineState?: string; message: { text: string } }> }> };
+    const states = sarif.runs[0]?.results.map((r) => [r.message.text.split(' ')[0], r.baselineState]);
+    expect(states).toEqual([
+      ['#old', 'unchanged'],
+      ['#new', 'new'],
+    ]);
+  });
+
+  it('json output includes the baseline verdict and stays a valid baseline file', async () => {
+    const { parseBaselineReports } = await import('../index');
+    const res = await run('json', ['#old'], ['#old']);
+    const json = JSON.parse(res.output) as { passed: boolean; baseline: { passed: boolean; newBlockingIssues: number } };
+    expect(json.passed).toBe(true);
+    expect(json.baseline).toMatchObject({ passed: true, newBlockingIssues: 0 });
+    expect(parseBaselineReports(json)).toHaveLength(1);
+  });
+
+  it('formatters are unchanged without a baseline', () => {
+    const report = makeReport(['#a']);
+    expect(formatGitHubAnnotations(report)).toMatch(/^::error /);
+    expect(formatSarif(report).runs[0]?.results[0]?.baselineState).toBeUndefined();
+  });
+});

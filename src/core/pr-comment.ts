@@ -1,4 +1,5 @@
 import { formatForAgent } from './agent-format';
+import type { BaselineVerdict } from './baseline';
 import {
   countBlockingIssues,
   isLayoutReportFailing,
@@ -39,6 +40,12 @@ export interface GitHubPrCommentOptions {
    * kept) to stay under this limit. Defaults to `60000`.
    */
   maxChars?: number;
+  /**
+   * Result of `compareWithBaseline(baseline, reports, ...)`. When set, the pass/fail header and
+   * per-viewport status follow the baseline verdict (only NEW blocking findings fail) and a
+   * `New` column is added. Since `1.6.0`.
+   */
+  baseline?: BaselineVerdict;
 }
 
 const DEFAULT_MAX_COMMENT_CHARS = 60_000;
@@ -111,7 +118,17 @@ export function formatGitHubPrComment(
   }
 
   const targetUrl = sanitizeInlineCode(options.url ?? '') || sanitizeInlineCode(reportList[0]?.url ?? '');
-  const anyFailed = reportList.some((report) => isReportFailed(report, maxCls, failOn));
+  const baseline = options.baseline;
+  const baselineEntryFor = (report: LayoutReport, index: number) => {
+    const viewport = `${report.viewport.width}x${report.viewport.height}`;
+    const byIndex = baseline?.perViewport?.[index];
+    return byIndex && byIndex.viewport === viewport
+      ? byIndex
+      : baseline?.perViewport?.find((entry) => entry.viewport === viewport);
+  };
+  const anyFailed = baseline
+    ? !baseline.passed
+    : reportList.some((report) => isReportFailed(report, maxCls, failOn));
   // Count only findings that fail the gate; sub-threshold CLS shifts, latent stacking traps,
   // and opt-in a11y findings are reported separately as informational.
   const totalIssues = reportList.reduce(
@@ -135,6 +152,11 @@ export function formatGitHubPrComment(
   metaParts.push(
     `**Summary:** ${plural(totalIssues, 'issue')} across ${plural(reportList.length, 'viewport')}${informational > 0 ? ` (+${informational} informational)` : ''}`,
   );
+  if (baseline) {
+    metaParts.push(
+      `**Baseline:** ${plural(baseline.newBlockingIssues, 'new blocking issue')} (known findings are tolerated)`,
+    );
+  }
   lines.push('', metaParts.join(' · '));
 
   const showA11yColumns =
@@ -144,34 +166,40 @@ export function formatGitHubPrComment(
       (report) => (report.touchTargets?.length ?? 0) > 0 || (report.contrast?.length ?? 0) > 0,
     );
 
+  const newHeader = baseline ? ' New |' : '';
+  const newAlign = baseline ? ' ---: |' : '';
   if (showA11yColumns) {
     lines.push(
       '',
-      '| Viewport | CLS | Overflow | Sticky | Stacking | Touch | Contrast | Status |',
-      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |',
+      `| Viewport | CLS | Overflow | Sticky | Stacking | Touch | Contrast |${newHeader} Status |`,
+      `| --- | ---: | ---: | ---: | ---: | ---: | ---: |${newAlign} --- |`,
     );
   } else {
     lines.push(
       '',
-      '| Viewport | CLS | Overflow | Sticky | Stacking | Status |',
-      '| --- | ---: | ---: | ---: | ---: | --- |',
+      `| Viewport | CLS | Overflow | Sticky | Stacking |${newHeader} Status |`,
+      `| --- | ---: | ---: | ---: | ---: |${newAlign} --- |`,
     );
   }
 
-  for (const report of reportList) {
-    const failed = isReportFailed(report, maxCls, failOn);
+  reportList.forEach((report, index) => {
+    const entry = baseline ? baselineEntryFor(report, index) : undefined;
+    const failed = baseline
+      ? (entry?.newBlockingIssues ?? 0) > 0
+      : isReportFailed(report, maxCls, failOn);
     const viewportLabel = `${report.viewport.width}x${report.viewport.height}`;
     const statusLabel = failed ? '❌ Fail' : '✅ Pass';
+    const newCell = baseline ? ` ${entry?.newBlockingIssues ?? 0} |` : '';
     if (showA11yColumns) {
       lines.push(
-        `| ${viewportLabel} | ${report.clsTotal.toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} | ${report.touchTargets?.length ?? 0} | ${report.contrast?.length ?? 0} | ${statusLabel} |`,
+        `| ${viewportLabel} | ${report.clsTotal.toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} | ${report.touchTargets?.length ?? 0} | ${report.contrast?.length ?? 0} |${newCell} ${statusLabel} |`,
       );
     } else {
       lines.push(
-        `| ${viewportLabel} | ${report.clsTotal.toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} | ${statusLabel} |`,
+        `| ${viewportLabel} | ${report.clsTotal.toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} |${newCell} ${statusLabel} |`,
       );
     }
-  }
+  });
 
   const safeScreenshotUrl = options.screenshotUrl ? sanitizeImageUrl(options.screenshotUrl) : null;
   const screenshotArtifactName = options.screenshotArtifactName

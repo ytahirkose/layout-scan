@@ -1,3 +1,5 @@
+import { collectBaselineKnownFindings, isKnownBaselineFinding } from './baseline';
+import type { LayoutReportSetDiff } from './diff';
 import { safeReactSource } from './text-safety';
 import { LAYOUT_SCAN_VERSION } from './version';
 import type {
@@ -62,6 +64,11 @@ export interface SarifResult {
   locations: SarifLocation[];
   /** Stable per-issue fingerprint so GitHub Code Scanning tracks alerts across runs. */
   partialFingerprints?: Record<string, string>;
+  /**
+   * SARIF 2.1.0 `baselineState`, set only when `FormatSarifOptions.baseline` is given:
+   * `'new'` for findings absent from the baseline, `'unchanged'` for known ones.
+   */
+  baselineState?: 'new' | 'unchanged';
   properties: Record<string, unknown>;
 }
 
@@ -105,6 +112,11 @@ export interface FormatSarifOptions {
    * (`properties.viewports` lists all of them). Defaults to `true`.
    */
   dedupeAcrossViewports?: boolean;
+  /**
+   * Baseline diff (e.g. `compareWithBaseline(...).setDiff`). When set, every result carries a
+   * SARIF `baselineState` (`'new'` | `'unchanged'`). Since `1.6.0`.
+   */
+  baseline?: LayoutReportSetDiff;
 }
 
 const SARIF_SCHEMA_URL =
@@ -669,6 +681,7 @@ function dedupeResults(results: SarifResult[]): SarifResult[] {
     const viewports = existing.properties.viewports as string[];
     if (viewport && !viewports.includes(viewport)) viewports.push(viewport);
     if (LEVEL_RANK[result.level] > LEVEL_RANK[existing.level]) existing.level = result.level;
+    if (result.baselineState === 'new') existing.baselineState = 'new';
     if (
       typeof result.properties.clsValue === 'number' &&
       typeof existing.properties.clsValue === 'number' &&
@@ -700,24 +713,37 @@ export function formatSarif(
   const reportList = Array.isArray(reports) ? reports : [reports];
   const rawResults: SarifResult[] = [];
 
+  const knownFindings = options.baseline
+    ? collectBaselineKnownFindings(options.baseline)
+    : undefined;
+
   for (const report of reportList) {
+    const vp = `${report.viewport.width}x${report.viewport.height}`;
+    const push = (issue: object, result: SarifResult, isCls = false) => {
+      if (knownFindings) {
+        result.baselineState = isKnownBaselineFinding(knownFindings, issue, vp, isCls)
+          ? 'unchanged'
+          : 'new';
+      }
+      rawResults.push(result);
+    };
     for (const issue of report.overflow) {
-      rawResults.push(mapOverflowResult(report, issue, options));
+      push(issue, mapOverflowResult(report, issue, options));
     }
     for (const issue of report.sticky) {
-      rawResults.push(mapStickyResult(report, issue, options));
+      push(issue, mapStickyResult(report, issue, options));
     }
     for (const issue of report.stacking) {
-      rawResults.push(mapStackingResult(report, issue, options));
+      push(issue, mapStackingResult(report, issue, options));
     }
     for (const issue of report.cls) {
-      rawResults.push(mapClsResult(report, issue, options));
+      push(issue, mapClsResult(report, issue, options), true);
     }
     for (const issue of report.touchTargets ?? []) {
-      rawResults.push(mapTouchTargetResult(report, issue, options));
+      push(issue, mapTouchTargetResult(report, issue, options));
     }
     for (const issue of report.contrast ?? []) {
-      rawResults.push(mapContrastResult(report, issue, options));
+      push(issue, mapContrastResult(report, issue, options));
     }
   }
 
