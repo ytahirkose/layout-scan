@@ -1,6 +1,6 @@
 # layout-scan Guide & Reference
 
-Complete guide for **`layout-scan` v1.4.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+Complete guide for **`layout-scan` v1.5.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 - **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
@@ -15,9 +15,10 @@ Complete guide for **`layout-scan` v1.4.0** — zero-dependency CSS geometry & l
 | **Broken `position: sticky`** | Ancestor `overflow: hidden`, non-scrolling `auto`/`scroll` containers on the active sticky axis, missing inset (`top`/`bottom`/`left`/`right` all `auto`), and axis-aware parent `no-scroll-room` (properly allows `overflow: clip` and genuinely scrollable `auto`/`scroll` containers) | Blocking ancestor selector + accurate `hidden` -> `clip` remediation |
 | **Horizontal Overflow** | Visible elements exceeding viewport bounds (accounting for `window.scrollX`), excluding clipped ancestors and `<html style="overflow-x: hidden|clip">`, and deduplicating ancestor/descendant spam | Exact root culprit selector, `+Npx` overflow delta, direction (`left`/`right`/`both`), React source |
 | **CLS Layout Shifts** | Real Chromium `PerformanceObserver({ type: 'layout-shift', buffered: true })` with CWV **max session window** scoring (1s gap / 5s max window), filtering `hadRecentInput: true` | Session CLS score, `dx`/`dy` vector arrows with ghost pre-shift outline, shifted selector, React source |
-| **Touch Targets** *(v1.4.0, opt-in `--check-a11y`)* | `findSmallTouchTargets()` checks interactive elements against WCAG 2.2 AA SC 2.5.8 (`24px` error, `44px` mobile warning) and crowding spacing | Target selector, measured `width × height`, nearest interactive neighbor gap |
+| **Touch Targets** *(v1.4.0, opt-in `--check-a11y`)* | `findSmallTouchTargets()` checks interactive elements against WCAG 2.2 AA SC 2.5.8: `< 24px` is an `error` only when the 24px-circle spacing exception fails (v1.5; well-spaced targets are `warning` + `spacingException: true`), `< 44px` is a mobile/tablet `warning`; inline links inside sentences and `.sr-only` skip links are exempt (v1.5) | Target selector, measured `width × height`, nearest interactive neighbor gap |
 | **WCAG Contrast** *(v1.4.0, opt-in `--check-a11y`)* | `findLowContrastElements()` composites ancestor backgrounds against WCAG 2.1/2.2 AA (`4.5:1` normal, `3:1` large text) | Foreground/background colors, contrast ratio, deterministic `suggestedColor` hex fix |
 | **Agent Snapshot** *(v1.4.0)* | `formatAgentSnapshot()` and MCP tool `get_layout_snapshot` emit compact, token-efficient Markdown summaries | Structured layout health snapshot ready for LLM coding agents |
+| **Baseline & GitHub annotations** *(v1.5.0)* | `compareWithBaseline()` / `--baseline` fail only on NEW blocking findings; `formatGitHubAnnotations()` / `--format github` annotate the run and PR diff; `--viewport WxH`, `ignoreSelectors` / `--ignore` | New-vs-persisting diff per viewport, `::error file=src/Hero.tsx,line=12::...` lines |
 
 ---
 
@@ -30,6 +31,9 @@ npx layout-scan check http://localhost:3000
 npx layout-scan check http://localhost:3000 --mobile --max-cls 0.05
 npx layout-scan check https://example.com --desktop --json
 npx layout-scan check http://localhost:3000 --pr-comment --screenshot artifacts/layout-report.png
+npx layout-scan check http://localhost:3000 --viewport 390x844,768x1024 --ignore "#intercom-container"
+npx layout-scan check http://localhost:3000 --baseline .layout-baseline.json --update-baseline  # record once
+npx layout-scan check http://localhost:3000 --baseline .layout-baseline.json --format github    # CI: new findings only
 ```
 
 - Automatically tries project-installed `playwright` / `playwright-core`, or launches local Chrome / Chromium / Edge headless via zero-dependency Node CDP (`fetch` + `WebSocket`).
@@ -38,7 +42,9 @@ npx layout-scan check http://localhost:3000 --pr-comment --screenshot artifacts/
 ### All CLI Commands & Flags
 
 ```bash
-npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+npx layout-scan check <url> [--mobile] [--desktop] [--viewport <WxH>[,<WxH>]] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] \
+  [--ignore <selector>]... [--baseline <file> [--update-baseline]] [--format agent|json|pr-comment|sarif|github] \
+  [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
 npx layout-scan mcp             # Start stdio MCP server
 npx layout-scan --snippet       # Print 1-line dev setup
 npx layout-scan --ci            # Print Playwright CI guard template
@@ -48,7 +54,11 @@ npx layout-scan --version       # Print version
 npx layout-scan --help          # Show all CLI flags
 ```
 
-Reports are always written to stdout (or `--output <file>`), even when the audit fails; errors go to stderr and the exit code is `1` on layout bugs. `--pr-comment` embeds an image only when `--screenshot-url` is given (a local `--screenshot` path is mentioned as an artifact name). The CDP fallback (no Playwright installed) requires Node >= 22. The MCP server accepts only http/https URLs unless started with `layout-scan mcp --allow-file-urls`; `--allowed-hosts a,b` restricts hosts.
+Reports are always written to stdout (or `--output <file>`), even when the audit fails; errors go to stderr and the exit code is `1` on layout bugs (with `--baseline`: only on NEW blocking findings) and on usage/runtime errors.
+
+**Baseline gating (v1.5):** `--baseline <file> --update-baseline` writes the current JSON result (commit it); later runs with `--baseline <file>` compare per viewport and fail only on new overflow/sticky/stacking findings, on a CLS that both exceeds `--max-cls` and regressed by `>= 0.05`, and — with `--check-a11y` — on new touch-target/contrast findings. The agent output gains a `## BASELINE` section and stderr gets a one-line `Baseline PASS|FAIL` summary. Programmatic equivalent: `compareWithBaseline(parseBaselineReports(json), reports, { maxCls, failOn })`.
+
+**GitHub annotations (v1.5):** `--format github` prints `::error` (failing categories), `::warning` (opt-in a11y, non-failing) and `::notice` (latent traps, sub-threshold CLS) workflow commands; React debug sources inside the repo become `file=`/`line=` so annotations land on the PR diff. Output is capped at 50 lines (GitHub's per-job limit). `--pr-comment` embeds an image only when `--screenshot-url` is given (a local `--screenshot` path is mentioned as an artifact name). The CDP fallback (no Playwright installed) requires Node >= 22. The MCP server accepts only http/https URLs unless started with `layout-scan mcp --allow-file-urls`; `--allowed-hosts a,b` restricts hosts.
 
 **Scanning scope:** open shadow roots are traversed (selectors use `host >>> inner`), default `maxDepth` is `200`. Iframes (including same-origin) and closed shadow roots are not scanned; audit iframe documents separately. Stacking traps without an overlapping competitor are reported as `severity: 'low'` (latent) and do not fail CI unless `failOn.latentStacking` is set.
 
@@ -63,9 +73,12 @@ Connect Claude Code, Cursor, or Codex directly via stdio JSON-RPC 2.0:
 claude mcp add layout-scan -- npx -y layout-scan mcp
 ```
 
-Exposes two MCP tools:
-- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both', maxCls?: 0.1, waitForClsMs?: 250 })`: Audits a URL and returns structured root-cause diagnostics.
+Exposes three MCP tools (all annotated `readOnlyHint: true`, `destructiveHint: false`):
+- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250, checkA11y?: false, ignore?: string[] })`: Audits a URL and returns structured root-cause diagnostics.
+- `get_layout_snapshot({ url, viewport?, maxCls?, waitForClsMs?, maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false, ignore?: string[] })`: Token-efficient snapshot for small context budgets.
 - `get_ci_guard({ targetUrl?: 'http://localhost:3000', maxCls?: 0.1, mode?: 'playwright' | 'snippet' | 'agent-prompt' })`: Returns a tailored Playwright CI guard, dev HUD snippet, or agent prompt.
+
+Hardening: restrict targets with `layout-scan mcp --allowed-hosts localhost,127.0.0.1` (the final URL after redirects is re-checked since v1.5), `file://` needs `--allow-file-urls`, and `waitForClsMs` is capped at 30 s per call.
 
 ---
 
@@ -241,6 +254,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 - `getSelectorPath(el)`: Generates `CSS.escape`-safe selectors with `:nth-of-type(N)` sibling disambiguation.
 - `formatForAgent(report)`: Formats issues into compact agent-ready Markdown.
 - `formatGitHubPrComment(reports, options?)`: Formats single or multi-viewport `LayoutReport`s into GitHub PR Markdown with pass/fail header, summary table, optional `![Layout Scan](screenshotUrl)`, and collapsible `<details>` CSS fixes.
-- `layout-scan/playwright`: `auditPageLayout(page, options?)`, `expectNoLayoutBugs(page, options?)`, `captureAnnotatedScreenshot(page, report, outputPath?, options?)`, `formatGitHubPrComment(reports, options?)`.
+- `formatGitHubAnnotations(reports, { maxCls?, failOn?, srcRoot?, maxAnnotations? })` *(v1.5)*: GitHub Actions `::error`/`::warning`/`::notice` lines.
+- `compareWithBaseline(baselines, currents, options?)` / `parseBaselineReports(json)` *(v1.5)*: new-findings-only CI verdict against a saved report.
+- `ignoreSelectors: string[]` *(v1.5)* on `scanLayout` / `startLayoutScan` / `auditPageLayout` / `expectNoLayoutBugs` options: skip third-party widgets without editing their markup.
+- `layout-scan/playwright`: `auditPageLayout(page, options?)`, `expectNoLayoutBugs(page, options?)`, `captureAnnotatedScreenshot(page, report, outputPath?, options?)`, `formatGitHubPrComment(reports, options?)`, plus `formatGitHubAnnotations`, `compareWithBaseline`, `parseBaselineReports`.
 
 `layout-scan` is **100% SSR-safe** — importing or calling `scanLayout()` / `startLayoutScan()` in Node/Next.js/Remix SSR environments safely no-ops without throwing.

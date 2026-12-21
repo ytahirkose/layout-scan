@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-21
+
+### Added
+- **Baseline gating** — `compareWithBaseline(baselines, currents, options?)` and `parseBaselineReports(json)` (exported from `layout-scan` and `layout-scan/playwright`), plus CLI `--baseline <file>` / `--update-baseline`. CI fails only on **new** blocking findings versus a saved JSON report (paired by viewport); persisting issues are tolerated, CLS fails only if it both exceeds `maxCls` and regressed. Lets legacy apps adopt layout-scan without fixing every existing issue first.
+- **Custom viewports** — CLI `--viewport <WxH>` (repeatable or comma-separated, e.g. `--viewport 390x844,768x1024`) and MCP `viewport: "WIDTHxHEIGHT"`. `ViewportSpec.name` now also accepts `` `${number}x${number}` `` labels; `parseViewportSpec()` is exported from the CLI module.
+- **Ignore selectors** — `ignoreSelectors?: string[]` on `LayoutScanOptions` and `PlaywrightAuditOptions` (scanLayout, startLayoutScan, auditPageLayout, expectNoLayoutBugs), CLI `--ignore <selector>` (repeatable), and MCP `ignore: string[]`. Matching elements and their subtrees are skipped like `data-layout-scan-ignore`; invalid selectors throw a descriptive error.
+- **GitHub Actions annotations** — `formatGitHubAnnotations(reports, options?)` and CLI `--format github` emit `::error` / `::warning` / `::notice` workflow commands (properly escaped, failing findings first, capped at 50) with repo-relative `file=`/`line=` from React debug sources so findings annotate the PR diff.
+- **MCP tool annotations** — every tool now advertises `title` plus `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint`, so MCP clients can auto-approve read-only calls. Tool schemas document `viewport` as a pattern and `waitForClsMs` bounds.
+- `TouchTargetIssue.spacingException?: boolean`.
+- Demo: output-format switcher (full agent output, token-efficient snapshot, GitHub annotations).
+
+### Fixed
+- **Touch targets now follow the WCAG 2.2 SC 2.5.8 exceptions** (fewer false "fails AA" errors):
+  - *Inline*: links rendered inline inside a sentence (`<p>Read our <a>terms</a>.</p>`, also through `<strong>`/`<em>` wrappers) are no longer reported.
+  - *Spacing*: a `< 24px` target whose 24px circle does not intersect another target (or another undersized target's circle) passes AA; it is now `severity: 'warning'` with `spacingException: true` instead of `'error'`. Crowding uses the exact circle test instead of a 24px edge gap.
+  - Visually hidden elements (`.sr-only` / `.visually-hidden` skip links: `<= 1x1px`, `clip: rect(0 0 0 0)`, `clip-path: inset(50%)`) are skipped.
+- **Contrast** skips visually hidden text and fully transparent glyphs (`color: transparent`) instead of reporting a bogus `1:1` ratio.
+- **MCP `--allowed-hosts` redirect bypass** — the policy is re-checked against the URL each page ended on; reports from pages that redirected to a non-allowlisted host (or to `file://` without `--allow-file-urls`) are discarded with an error.
+- **MCP hang** — tool-supplied `waitForClsMs` is clamped to `30000` ms.
+- **Diff** — the position-insensitive touch-target fingerprint ignores `severity`, so re-classified targets are not reported as new regressions against older baselines.
+
+### Changed
+- Dev dependencies: `vitest` 3 → 4 and `esbuild` 0.27 → 0.28, clearing the critical `tinypool` (GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr) and `esbuild` dev-server advisories (`npm audit`: 0 vulnerabilities). No runtime dependency changes (still zero).
+- CI: `npm ci`, Node 20/22/24 matrix, least-privilege `permissions`, built-CLI smoke test, and `npm pack --dry-run`.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

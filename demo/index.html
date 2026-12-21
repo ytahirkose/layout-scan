@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>layout-scan v1.4.0 — CSS Nightmare Playground</title>
+    <title>layout-scan v1.5.0 — CSS Nightmare Playground</title>
     <style>
       :root {
         color-scheme: dark;
@@ -434,7 +434,7 @@
         <div>
           <div class="hero-title">
             <h1>layout-scan — CSS Nightmare Playground</h1>
-            <span class="version-pill">v1.4.0</span>
+            <span class="version-pill">v1.5.0</span>
           </div>
           <p>
             Toggle real CSS geometry bugs below and watch the Shadow DOM HUD diagnose root causes live.
@@ -554,8 +554,16 @@
 
       <section class="agent-box" data-layout-scan-ignore="true">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-          <strong>Live <code>formatForAgent(report)</code> Output</strong>
-          <button id="btn-pr-preview-inline" class="btn btn-pr" type="button">Preview GitHub PR Comment</button>
+          <strong>Live <code id="output-fn-label">formatForAgent(report)</code> Output</strong>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label for="output-mode" style="font-size:13px;">Format</label>
+            <select id="output-mode" class="btn" aria-label="Output format">
+              <option value="agent">formatForAgent (full)</option>
+              <option value="snapshot">formatAgentSnapshot (token-efficient)</option>
+              <option value="github">formatGitHubAnnotations (GitHub Actions)</option>
+            </select>
+            <button id="btn-pr-preview-inline" class="btn btn-pr" type="button">Preview GitHub PR Comment</button>
+          </div>
         </div>
         <pre id="agent-output">Initializing layout-scan...</pre>
       </section>
@@ -617,7 +625,7 @@
           api = await import('../dist/index.js');
         } catch {
           try {
-            api = await import('https://esm.sh/layout-scan@1.4.0');
+            api = await import('https://esm.sh/layout-scan@1.5.0');
           } catch {
             api = createInlineFallback();
           }
@@ -626,6 +634,30 @@
 
       const { startLayoutScan, formatForAgent, formatGitHubPrComment } = api;
       const outputEl = document.getElementById('agent-output');
+      const outputModeEl = document.getElementById('output-mode');
+      const outputFnLabel = document.getElementById('output-fn-label');
+      // v1.5.0: the same report rendered for agents, token budgets, or GitHub Actions annotations.
+      const OUTPUT_MODES = {
+        agent: { label: 'formatForAgent(report)', fn: formatForAgent },
+        snapshot: {
+          label: 'formatAgentSnapshot(report, { maxPerCategory: 3 })',
+          fn: api.formatAgentSnapshot
+            ? (r) => api.formatAgentSnapshot(r, { maxPerCategory: 3 })
+            : null,
+        },
+        github: {
+          label: 'formatGitHubAnnotations(report)',
+          fn: api.formatGitHubAnnotations
+            ? (r) => api.formatGitHubAnnotations(r) || '(no findings — no annotations emitted)'
+            : null,
+        },
+      };
+      const renderOutput = (report) => {
+        const mode = OUTPUT_MODES[outputModeEl?.value] ?? OUTPUT_MODES.agent;
+        const fn = mode.fn ?? formatForAgent;
+        outputFnLabel.textContent = mode.fn ? mode.label : 'formatForAgent(report)';
+        outputEl.textContent = fn(report);
+      };
       const prBackdrop = document.getElementById('pr-modal-backdrop');
       const prRenderedView = document.getElementById('pr-rendered-view');
       const prRawView = document.getElementById('pr-raw-view');
@@ -724,11 +756,15 @@
 
       const handleReport = (report) => {
         latestReport = report;
-        outputEl.textContent = formatForAgent(report);
+        renderOutput(report);
         if (prBackdrop.classList.contains('is-open')) {
           renderPrModalContent();
         }
       };
+
+      outputModeEl?.addEventListener('change', () => {
+        if (latestReport) renderOutput(latestReport);
+      });
 
       const mountScanner = () => {
         latestStop?.();

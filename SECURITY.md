@@ -4,8 +4,9 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.4.x` | Yes |
-| `< 1.4.0` | No (upgrade to `1.4.x`) |
+| `1.5.x` | Yes |
+| `1.4.x` | Security fixes only |
+| `< 1.4.0` | No (upgrade to `1.5.x`) |
 
 ## Reporting a Vulnerability
 
@@ -25,7 +26,8 @@ Include the affected `layout-scan` version, reproduction steps, and potential im
 - **Protocols:** `layout-scan mcp` tools (`audit_url` and `get_layout_snapshot`) accept only `http://` and `https://` URLs by default. Non-HTTP protocols (e.g., `javascript:`, `data:`, `chrome://`) are rejected.
 - **Local `file://` URLs:** Disabled by default in the MCP server to prevent arbitrary local file reading through a headless browser. Opt in explicitly only for trusted workflows with `layout-scan mcp --allow-file-urls` (or `LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1`).
 - **Hostname Allowlist (SSRF mitigation):** By default, the MCP server permits any `http`/`https` host reachable from the host machine. When connecting untrusted prompts or agents, restrict target hosts with `layout-scan mcp --allowed-hosts localhost,127.0.0.1` (or `LAYOUT_SCAN_MCP_ALLOWED_HOSTS`). Passing `--allowed-hosts` with an empty or missing value fails closed at startup.
-- **Redirects:** URL policy checks validate the requested URL before navigation. If an allowlisted host returns an HTTP redirect to a different host, headless Chromium follows the redirect unless restricted at the network layer.
+- **Redirects:** URL policy checks validate the requested URL before navigation. Since `1.5.0`, the server also re-checks the URL each page finally landed on (after HTTP/JS redirects) against `--allowed-hosts` and the `file://` policy and **discards the report** on a violation, so an allowlisted page redirecting to another host (e.g. a cloud metadata IP) cannot leak that page's diagnostics to the agent. The redirected request itself is still made by headless Chromium; block it at the network layer if that matters in your environment.
+- **Resource limits:** MCP `waitForClsMs` is capped at `30000` ms per call (`1.5.0+`), viewports are limited to `100`–`10000` px, and `ignore` accepts at most 50 selectors, so a single tool call cannot hang the stdio server.
 
 ### 2. CDP Fallback Hardening
 - Zero-dependency local Chrome/Chromium/Edge debugging binds strictly to `127.0.0.1` on an ephemeral port (`--remote-debugging-port=0`) inside a temporary user data directory removed on exit.

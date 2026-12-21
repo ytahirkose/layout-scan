@@ -1,7 +1,7 @@
 {
   "name": "layout-scan",
-  "version": "1.4.0",
-  "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, broken position: sticky, WCAG touch targets & color contrast — with Agent snapshot export, MCP server, CLI URL checker, and Playwright CI assertions.",
+  "version": "1.5.0",
+  "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, broken position: sticky, WCAG touch targets & color contrast — with agent snapshots, MCP server, CLI URL checker, baseline gating, SARIF / GitHub annotations, and Playwright CI assertions.",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -31,6 +31,7 @@
       }
     },
     "./llms.txt": "./llms.txt",
+    "./llms-full.txt": "./llms-full.txt",
     "./package.json": "./package.json"
   },
   "files": [
@@ -71,6 +72,11 @@
     "playwright",
     "mcp",
     "ai-agents",
+    "sarif",
+    "github-actions",
+    "core-web-vitals",
+    "model-context-protocol",
+    "baseline",
     "typescript",
     "zero-dependencies"
   ],

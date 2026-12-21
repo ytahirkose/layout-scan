@@ -19,7 +19,7 @@ Use this skill whenever debugging or verifying UI layout and visual accessibilit
 ## Workflow
 
 1. **Audit with CLI, MCP, or Playwright**:
-   - CLI: `npx layout-scan check http://localhost:3000` (add `--check-a11y` to fail on touch-target/contrast findings, or `--pr-comment --screenshot layout-report.png` for PR review output, or `--format sarif` for Code Scanning).
+   - CLI: `npx layout-scan check http://localhost:3000` (add `--check-a11y` to fail on touch-target/contrast findings, `--viewport 390x844` for a specific device, `--ignore "#chat-widget"` for third-party UI, `--baseline .layout-baseline.json` to see only NEW findings, `--pr-comment --screenshot layout-report.png` for PR review output, `--format sarif` for Code Scanning, or `--format github` for Actions annotations).
    - MCP (token-efficient): invoke `get_layout_snapshot` (`format: 'text' | 'json'`, `maxPerCategory: 5`, `includeRects: false`).
    - MCP (full report): invoke `audit_url` tool (`layout-scan mcp --allowed-hosts localhost,127.0.0.1`).
    - Playwright: call `await expectNoLayoutBugs(page)` (or opt into a11y gating via `failOn: { touchTargets: true, contrast: true }`), `await auditPageLayout(page)` + `formatAgentSnapshot(report)`, or `await captureAnnotatedScreenshot(page, report, 'layout-report.png')`.
@@ -31,4 +31,5 @@ Use this skill whenever debugging or verifying UI layout and visual accessibilit
    - **CLS**: Reserve explicit dimensions (`aspect-ratio`, `width`/`height`, or `min-height`) above shifted elements.
    - **Touch targets**: Increase hit area (`min-width`/`min-height` or padding) to `>= 24px` (WCAG 2.2 AA) / `>= 44px` (mobile/tablet default) and add spacing between crowded interactive neighbors.
    - **Color contrast**: Update text `color` to the emitted deterministic `suggestedColor` hex value.
+   - **Baseline output**: fix only the `+N new` findings your change introduced; never regenerate the baseline (`--update-baseline`) to silence them unless the user asks.
 3. **Re-run `npx layout-scan check` (with `--check-a11y` if applicable) or `expectNoLayoutBugs(page)`** across mobile and desktop viewports to confirm zero remaining issues.

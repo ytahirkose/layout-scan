@@ -1,4 +1,4 @@
-# layout-scan (v1.4.0) — Complete LLM & Agent Reference
+# layout-scan (v1.5.0) — Complete LLM & Agent Reference
 
 > Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 
@@ -10,6 +10,7 @@
 - `layout-scan`: Browser/SSR diagnostic API (`dist/index.js`, `dist/index.cjs`, `dist/index.d.ts`, `dist/index.d.cts`)
 - `layout-scan/playwright`: Self-contained Playwright/Puppeteer CI guard (`dist/playwright.js`, `dist/playwright.cjs`, `dist/playwright.d.ts`, `dist/playwright.d.cts`)
 - `layout-scan/llms.txt`: Concise LLM reference
+- `layout-scan/llms-full.txt`: This complete reference
 - `layout-scan/package.json`: Package manifest
 - CLI binary (`layout-scan`): `dist/cli.cjs`
 
@@ -26,6 +27,7 @@ export interface LayoutScanOptions {
   checkTouchTargets?: boolean;         // default: true
   checkContrast?: boolean;             // default: true
   minTouchTargetPx?: number;           // default: 44 on <= 1024px viewports, 24 on desktop
+  ignoreSelectors?: string[];          // v1.5: skip matching elements + subtrees (invalid selector throws)
   overlay?: boolean;                   // default: true
   trackCls?: boolean;                  // default: true
   onReport?: (report: LayoutReport) => void;
@@ -39,6 +41,7 @@ export interface PlaywrightAuditOptions {
   checkTouchTargets?: boolean;         // default: true
   checkContrast?: boolean;             // default: true
   minTouchTargetPx?: number;           // default: 44 on <= 1024px viewports, 24 on desktop
+  ignoreSelectors?: string[];          // v1.5
   maxCls?: number;                     // default: 0.1
   waitForClsMs?: number;               // default: 0
   failOn?: {
@@ -75,6 +78,9 @@ export interface PlaywrightAuditOptions {
 - `formatDiffForAgent(diff): string`
 - `isLayoutReportFailing(report, options?): boolean`
 - `countBlockingIssues(report, options?): number`
+- `compareWithBaseline(baselines, currents, options?: LayoutVerdictOptions & DiffLayoutReportsOptions): { passed: boolean; newBlockingIssues: number; setDiff: LayoutReportSetDiff }` — v1.5. Fails only on NEW blocking findings (paired by viewport); CLS fails only if it exceeds `maxCls` AND regressed by `clsRegressionThreshold` (default `0.05`); viewports without a baseline are judged fully.
+- `parseBaselineReports(json: unknown): LayoutReport[]` — v1.5. Accepts a single report, an `AuditUrlResult` (`{ reports }`), or an array; throws otherwise.
+- `formatGitHubAnnotations(reports, options?: { maxCls?, failOn?, srcRoot?, maxAnnotations? = 50 }): string` — v1.5. GitHub Actions workflow commands (`::error` for failing categories, `::warning` for opt-in a11y, `::notice` for latent traps / sub-threshold CLS), escaped per the workflow-command spec, with repo-relative `file=`/`line=`/`col=` from React debug sources when `srcRoot` is given.
 
 ### Playwright / Puppeteer CI Guard (`layout-scan/playwright`)
 - `auditPageLayout(page: PageLike, options?: PlaywrightAuditOptions): Promise<LayoutReport>`
@@ -83,6 +89,7 @@ export interface PlaywrightAuditOptions {
 - `formatGitHubPrComment(reports, options?): string`
 - `isLayoutReportFailing(report, options?): boolean`
 - `countBlockingIssues(report, options?): number`
+- `compareWithBaseline`, `parseBaselineReports`, `formatGitHubAnnotations` (re-exported, v1.5)
 
 Uses a build-time bundled IIFE of `createLayoutEngine` (`virtual:layout-scan-engine-source`) so Playwright and CDP evaluations never depend on runtime `Function.prototype.toString()`.
 
@@ -109,13 +116,15 @@ Safeguards:
 ### 4. Touch Target Size (WCAG 2.2 SC 2.5.8)
 - Checks visible, enabled, non-`aria-hidden` elements matching `button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])`.
 - Default `minTouchTargetPx`: `44` on viewports `<= 1024px`, `24` on desktop (`> 1024px`).
-- `severity: 'error'` when `< 24px` (with edge-to-edge Euclidean crowding detection against nearest non-nested interactive neighbor when `< 24px` apart); `'warning'` when `>= 24px` and `< minTouchTargetPx`.
+- `severity: 'error'` when `< 24px` AND the SC 2.5.8 spacing exception fails: the 24px circle centred on the target intersects another (non-nested) target or another undersized target's circle (`crowded: true`, `nearestNeighborSelector`, edge-to-edge `nearestNeighborGapPx`). If more than 2000 interactive elements exist the spacing test is skipped and `< 24px` stays an error.
+- `severity: 'warning'` when `>= 24px` and `< minTouchTargetPx`, or when `< 24px` but the spacing exception passes (`spacingException: true`, v1.5).
+- Exempt (v1.5): inline links inside a sentence (inline `<a>`/`role=link` with sibling text, also through up to 3 inline wrappers such as `<strong>`), and visually hidden elements (`<= 1x1px`, `clip: rect(0 0 0 0)` on absolute/fixed, `clip-path: inset(50%)`).
 - Opt-in CI gating (`failOn.touchTargets: true` or CLI `--check-a11y`).
 
 ### 5. WCAG Color Contrast (SC 1.4.3)
 - Parses `rgb()`, `rgba()`, modern space-separated `rgb(r g b / a)`, `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `transparent`, and all standard CSS Color 4 named colors.
 - Alpha-composites ancestor `background-color` layers up to `<html>` (white `#ffffff` canvas fallback) and applies effective ancestor `opacity`.
-- Skips elements over non-solid `background-image` gradients/images (when background color is not opaque), SVG namespace nodes, disabled controls, and `aria-hidden` subtrees.
+- Skips elements over non-solid `background-image` gradients/images (when background color is not opaque), SVG namespace nodes, disabled controls, `aria-hidden` subtrees, visually hidden `.sr-only` text, and fully transparent glyphs (`color: transparent`).
 - Requires `4.5:1` for normal text, `3:1` for large text (`>= 24px` or `>= 18.66px` bold). Emits deterministic hue-preserving compliant `suggestedColor` (`#rrggbb`).
 - Opt-in CI gating (`failOn.contrast: true` or CLI `--check-a11y`).
 
@@ -128,15 +137,25 @@ Safeguards:
 
 ### CLI Commands
 ```bash
-npx layout-scan check <url> [--mobile] [--desktop] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] [--format agent|json|pr-comment|sarif] [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+npx layout-scan check <url> [--mobile] [--desktop] [--viewport <WxH>[,<WxH>]] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] \
+  [--ignore <selector>]... [--baseline <file> [--update-baseline]] [--format agent|json|pr-comment|sarif|github] \
+  [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
 npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
 npx layout-scan --snippet | --ci | --agent-prompt | --bookmarklet | --version | --help
 ```
 
+Exit codes: `0` pass; `1` layout bugs (with `--baseline`: only NEW blocking bugs), usage error, or runtime error (message on stderr). Reports always go to stdout (or `--output`).
+
+Baseline workflow (v1.5):
+```bash
+npx layout-scan check http://localhost:3000 --baseline .layout-baseline.json --update-baseline  # record + commit
+npx layout-scan check http://localhost:3000 --baseline .layout-baseline.json --format github    # CI: new findings only
+```
+
 ### MCP Server (`layout-scan mcp`)
 Zero-dependency stdio JSON-RPC 2.0 server (`10 MiB` max line guard) supporting `initialize`, `ping`, `tools/list`, and `tools/call`:
-- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both', maxCls?: 0.1, waitForClsMs?: 250, checkA11y?: false })`
-- `get_layout_snapshot({ url, viewport?: 'mobile' | 'desktop' | 'both', maxCls?: 0.1, waitForClsMs?: 250, maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false })`
+- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), checkA11y?: false, ignore?: string[] })`
+- `get_layout_snapshot({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false, ignore?: string[] })`
 - `get_ci_guard({ targetUrl?: 'http://localhost:3000', maxCls?: 0.1, mode?: 'playwright' | 'snippet' | 'agent-prompt' })`
 
-Both `audit_url` and `get_layout_snapshot` restrict URLs to `http://`/`https://` by default; `file://` requires `--allow-file-urls` and host allowlisting uses `--allowed-hosts <h1,h2>`.
+Both `audit_url` and `get_layout_snapshot` restrict URLs to `http://`/`https://` by default; `file://` requires `--allow-file-urls` and host allowlisting uses `--allowed-hosts <h1,h2>`. Since v1.5 the final URL after redirects is re-checked and the report discarded on a violation. All tools carry MCP `annotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`).
