@@ -1,4 +1,4 @@
-import { safeReactSource } from './text-safety';
+import { safeReactSource, toSingleLine } from './text-safety';
 import type { LayoutReport, ReactSourceInfo } from '../types';
 
 /**
@@ -50,7 +50,7 @@ export function formatForAgent(
   const header = `[layout-scan] ${report.url} — ${report.totalIssues} issue(s) (CLS: ${report.clsTotal.toFixed(3)}, Overflow: ${report.overflow.length}, Sticky: ${report.sticky.length}, Stacking: ${report.stacking.length}${a11ySummary}) | viewport ${report.viewport.width}x${report.viewport.height}`;
 
   if (report.totalIssues === 0) {
-    return `${header.replace(/[\r\n\u2028\u2029]+/g, ' ')}\nNo layout bugs detected.`;
+    return `${toSingleLine(header)}\nNo layout bugs detected.`;
   }
 
   const lines: string[] = [header];
@@ -75,9 +75,13 @@ export function formatForAgent(
     for (const item of capped(report.overflow)) {
       const bounds =
         item.kind === 'document'
-          ? `page scrolls horizontally: document ${item.rect.right}px > ${item.viewportWidth}px, culprit not isolated`
+          ? item.selector === 'html'
+            ? `page scrolls horizontally: document > ${item.viewportWidth}px, culprit not isolated`
+            : `page scrolls horizontally: invisible element reaches ${item.rect.right}px > ${item.viewportWidth}px`
           : item.kind === 'content'
-            ? `content: text/content right edge ${item.rect.right} > ${item.viewportWidth}, box fits`
+            ? item.direction === 'left'
+              ? `content: right-to-left text/content left edge ${item.rect.left} < 0, box fits`
+              : `content: text/content right edge ${item.rect.right} > ${item.viewportWidth}, box fits`
             : item.direction === 'left'
               ? `${item.direction}, rect.left=${item.rect.left} < 0`
               : `${item.direction}, rect.right=${item.rect.right} > ${item.viewportWidth}`;
@@ -87,6 +91,12 @@ export function formatForAgent(
       );
     }
     lines.push(...moreLine(report.overflow.length));
+    const omitted = report.omittedContentOverflows;
+    if (typeof omitted === 'number' && Number.isFinite(omitted) && omitted > 0) {
+      lines.push(
+        `- ... and ${Math.floor(omitted)} more content overflows not listed (a scan keeps the 100 largest)`,
+      );
+    }
   }
 
   if (report.sticky.length > 0) {
@@ -149,5 +159,5 @@ export function formatForAgent(
 
   // Every entry is one logical line: collapse any CR/LF/control characters coming from
   // page-controlled strings so they cannot forge extra lines (e.g. GitHub `::error` commands).
-  return lines.map((line) => line.replace(/[\r\n\u2028\u2029]+/g, ' ')).join('\n');
+  return lines.map((line) => toSingleLine(line)).join('\n');
 }

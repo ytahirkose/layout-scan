@@ -1,8 +1,9 @@
 import type { ReactSourceInfo } from '../types';
 
-// Line terminators and other control characters (C0, DEL, C1, U+2028/U+2029).
+// Control characters that can forge lines or terminal output: C0 (incl. TAB, CR, LF, ESC), DEL,
+// C1 (incl. CSI/OSC), U+2028/U+2029 line separators, and bidi overrides/isolates ("Trojan Source").
 // eslint-disable-next-line no-control-regex
-const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2028\u2029\u2066-\u2069]+/g;
 
 /**
  * Collapses control characters (incl. CR/LF) into single spaces so a page-controlled string
@@ -39,4 +40,38 @@ export function safeReactSource(source: unknown): ReactSourceInfo | undefined {
     ...(lineNumber !== undefined ? { lineNumber } : {}),
     ...(columnNumber !== undefined ? { columnNumber } : {}),
   };
+}
+
+// Same set minus CR/LF, for formats that escape line breaks themselves (GitHub workflow commands).
+// eslint-disable-next-line no-control-regex
+const UNSAFE_INLINE_RE = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+
+/** Like {@link toSingleLine} but keeps CR/LF (for callers that escape line breaks themselves). */
+export function stripControlChars(value: string): string {
+  return value.replace(UNSAFE_INLINE_RE, ' ');
+}
+
+const MAX_SANITIZE_DEPTH = 32;
+
+/**
+ * Returns a copy of a page-produced value (e.g. a `LayoutReport` returned by `page.evaluate`) in
+ * which every string is passed through {@link toSingleLine}. The page runs the audit in its own
+ * JavaScript world and could replace globals such as `CSS.escape`, so selectors, messages and
+ * fixes are never trusted to be free of control/escape characters. Non-JSON values are dropped.
+ */
+export function sanitizePageValue<T>(value: T): T {
+  const walk = (input: unknown, depth: number): unknown => {
+    if (typeof input === 'string') return toSingleLine(input);
+    if (input === null || typeof input === 'number' || typeof input === 'boolean') return input;
+    if (depth >= MAX_SANITIZE_DEPTH || typeof input !== 'object') return undefined;
+    if (Array.isArray(input)) return input.map((item) => walk(item, depth + 1));
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(input as Record<string, unknown>)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      const next = walk((input as Record<string, unknown>)[key], depth + 1);
+      if (next !== undefined) out[toSingleLine(key)] = next;
+    }
+    return out;
+  };
+  return walk(value, 0) as T;
 }

@@ -1,5 +1,5 @@
 import { normalizeSourceArtifact } from './sarif';
-import { safeReactSource } from './text-safety';
+import { safeReactSource, stripControlChars } from './text-safety';
 import { isClsOverThreshold, type LayoutVerdictOptions } from './verdict';
 import {
   collectBaselineKnownFindings,
@@ -50,7 +50,7 @@ interface Annotation {
 
 /** Escapes the message part of a GitHub workflow command. */
 function escapeData(value: string): string {
-  return value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  return stripControlChars(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 }
 
 /** Escapes a `key=value` property of a GitHub workflow command. */

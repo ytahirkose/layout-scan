@@ -1,3 +1,4 @@
+import { toSingleLine } from './text-safety';
 import { formatForAgent } from './agent-format';
 import type { BaselineVerdict } from './baseline';
 import {
@@ -52,7 +53,7 @@ const DEFAULT_MAX_COMMENT_CHARS = 60_000;
 const MIN_MAX_COMMENT_CHARS = 2_000;
 
 function sanitizeInlineText(value: string): string {
-  return value.replace(/[\r\n]+/g, ' ').trim();
+  return toSingleLine(value).trim();
 }
 
 function sanitizeInlineCode(value: string): string {

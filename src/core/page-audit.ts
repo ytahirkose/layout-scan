@@ -1,3 +1,4 @@
+import { sanitizePageValue } from './text-safety';
 import engineSource from 'virtual:layout-scan-engine-source';
 import type { PageAuditInput } from './engine';
 import type { LayoutReport, PageLike, PlaywrightAuditOptions } from '../types';
@@ -97,7 +98,8 @@ export async function evaluatePageWithPageLike(
   const input = toPageAuditInput(options);
 
   const evaluator = getBrowserPageEvaluator();
-  const report = await page.evaluate(evaluator, input);
+  // The page controls its own JS world (it can replace `CSS.escape` etc.): never trust its strings.
+  const report = sanitizePageValue(await page.evaluate(evaluator, input));
 
   if (!report || typeof report !== 'object' || !Array.isArray(report.overflow)) {
     throw new Error('[layout-scan] Browser evaluation returned an invalid layout report.');
