@@ -8,7 +8,7 @@ import {
   scanLayout,
   stopLayoutScan,
 } from '../index';
-import { handleMcpMessage } from '../cli';
+import { handleMcpMessage, runCliAsync } from '../cli';
 import type { LayoutReport, OverflowIssue } from '../types';
 
 export function mockRect(
@@ -577,10 +577,17 @@ describe('v1.6.0 baseline-aware output formats (B4)', () => {
   it('json output includes the baseline verdict and stays a valid baseline file', async () => {
     const { parseBaselineReports } = await import('../index');
     const res = await run('json', ['#old'], ['#old']);
-    const json = JSON.parse(res.output) as { passed: boolean; baseline: { passed: boolean; newBlockingIssues: number } };
-    expect(json.passed).toBe(true);
+    const json = JSON.parse(res.output) as LayoutReport & { baseline: { passed: boolean; newBlockingIssues: number } };
+    // Same shape as without --baseline (a single LayoutReport), plus a `baseline` key.
+    expect(Array.isArray(json.overflow)).toBe(true);
+    expect(json.overflow[0]?.selector).toBe('#old');
     expect(json.baseline).toMatchObject({ passed: true, newBlockingIssues: 0 });
     expect(parseBaselineReports(json)).toHaveLength(1);
+    const plain = await runCliAsync(['check', 'http://localhost:3000', '--format', 'json'], {
+      auditUrl: async () => ({ url: 'http://localhost:3000/', passed: false, maxCls: 0.1, reports: [makeReport(['#old'])] }),
+    });
+    const plainJson = JSON.parse(plain.output) as Record<string, unknown>;
+    expect(Object.keys(json).filter((k) => k !== 'baseline').sort()).toEqual(Object.keys(plainJson).sort());
   });
 
   it('formatters are unchanged without a baseline', () => {

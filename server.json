@@ -26,9 +26,9 @@
         {
           "type": "named",
           "name": "--allowed-hosts",
-          "description": "Comma-separated hostname allowlist; requests to other hosts (redirects, subresources, WebSockets) are blocked",
+          "description": "Comma-separated allowlist (host or host:port, no wildcards); all browser traffic to other hosts is refused",
           "isRequired": false,
-          "valueHint": "localhost,127.0.0.1"
+          "valueHint": "localhost,127.0.0.1:3000"
         },
         {
           "type": "named",

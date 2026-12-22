@@ -17,6 +17,11 @@ import {
 } from './core/page-audit';
 import { formatGitHubPrComment } from './core/pr-comment';
 import { formatSarif } from './core/sarif';
+import { sanitizePageValue } from './core/text-safety';
+import { egressProxyBrowserArgs, startEgressProxy, type EgressProxy } from './core/egress-proxy';
+import { createRequestGuard, normalizeHostList, parseAllowedHosts } from './core/host-allowlist';
+
+export { createRequestGuard, normalizeHostList } from './core/host-allowlist';
 import { countBlockingIssues, isLayoutReportFailing } from './core/verdict';
 import {
   getInjectAnnotationOverlayExpression,
@@ -53,10 +58,12 @@ export interface AuditUrlOptions {
    */
   allowHttpErrors?: boolean;
   /**
-   * Network allowlist (since `1.6.0`): when non-empty, every request the page makes to another
-   * host — navigations, redirect hops, iframes, subresources, `fetch`, and (best effort, in-page)
-   * `WebSocket` — is blocked before it is sent. `data:`, `blob:` and `about:` URLs are always
-   * allowed; `file:` only with `allowFileUrls`. Used by `layout-scan mcp --allowed-hosts`.
+   * Host allowlist (since `1.6.0`): `host` or `host:port` entries (no wildcards; invalid entries
+   * throw). When non-empty, the browser is launched with all traffic routed through a loopback
+   * proxy that refuses other hosts — every frame (including cross-site iframes), dedicated/shared/
+   * service workers, `fetch`, WebSockets and redirect hops — and page requests are additionally
+   * checked via CDP `Fetch` (`data:`, `blob:`, `about:` allowed; `file:` only with
+   * `allowFileUrls`). Used by `layout-scan mcp --allowed-hosts`.
    */
   allowedHosts?: string[];
   /** With `allowedHosts`: also allow `file:` requests. Defaults to `false`. */
@@ -159,22 +166,25 @@ const MAX_CLI_WAIT_FOR_CLS_MS = 120_000;
  * a browser starts (the browser's `querySelector` stays the authority). Returns an error or `null`.
  */
 export function checkSelectorSyntax(selector: string): string | null {
-  if (!selector.trim()) return 'empty selector';
-  if (/[{};]/.test(selector)) return 'contains "{", "}" or ";"';
+  const trimmed = selector.trim();
+  if (!trimmed) return 'empty selector';
   const closers: Record<string, string> = { ')': '(', ']': '[' };
   const stack: string[] = [];
   let quote: string | null = null;
-  for (let i = 0; i < selector.length; i++) {
-    const ch = selector[i] as string;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i] as string;
     if (ch === '\\') {
+      if (i === trimmed.length - 1) return 'ends with a lone backslash';
       i++;
       continue;
     }
     if (quote) {
       if (ch === quote) quote = null;
+      else if (ch === '\n') return 'unterminated string';
       continue;
     }
     if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{' || ch === '}' || ch === ';') return `unexpected "${ch}" (a selector, not a CSS rule)`;
     else if (ch === '(' || ch === '[') stack.push(ch);
     else if (ch === ')' || ch === ']') {
       if (stack.pop() !== closers[ch]) return `unbalanced "${ch}"`;
@@ -182,7 +192,8 @@ export function checkSelectorSyntax(selector: string): string | null {
   }
   if (quote) return 'unterminated string';
   if (stack.length > 0) return `unclosed "${stack[stack.length - 1]}"`;
-  if (/^[\s,>+~]|[,>+~]\s*$/.test(selector.trim())) return 'starts or ends with a combinator or comma';
+  if (/^[,>+~]|[,>+~]$/.test(trimmed)) return 'starts or ends with a combinator or comma';
+  if (/,\s*,/.test(trimmed.replace(/"[^"]*"|'[^']*'/g, '""'))) return 'empty selector in a list';
   return null;
 }
 
@@ -224,12 +235,12 @@ Usage:
                        [--format agent|json|pr-comment|sarif|github] [--output <file>]
                        [--max-per-category <n>] [--allow-http-errors]
                        [--screenshot <path>] [--screenshot-url <url>]
-  npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
+  npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <host|host:port,...>]
   npx layout-scan [options]
 
 Commands:
   check <url>          Audit a live URL via Playwright or local Chrome/Edge CDP (exit 1 on layout bugs,
-                       2 when the audit cannot run). A bare host such as example.com means https://
+                       2 when the audit cannot run)
   mcp                  Start zero-dependency stdio JSON-RPC 2.0 MCP server (tools: audit_url, get_layout_snapshot, get_ci_guard)
 
 Check Options:
@@ -261,9 +272,10 @@ Check Options:
 
 MCP Options:
   --allow-file-urls    Allow file:// URLs in audit_url (default: http/https only)
-  --allowed-hosts <l>  Comma-separated hostname allowlist for audit_url / get_layout_snapshot
-                       (default: any host). Requests to other hosts — redirects, iframes,
-                       subresources, WebSockets — are blocked before they are sent
+  --allowed-hosts <l>  Comma-separated allowlist (host or host:port; no wildcards) for audit_url /
+                       get_layout_snapshot (default: any host). All browser traffic (frames,
+                       workers, service workers, WebSockets, redirects) goes through a loopback
+                       proxy that refuses other hosts
 
 Snippet / Setup Options:
   --snippet            Print 1-line browser / React setup snippet
@@ -339,6 +351,8 @@ interface NavigationPolicy {
   allowedHosts: string[];
   allowFileUrls: boolean;
   captureScreenshot: boolean;
+  /** Extra Chromium switches (the egress proxy, when an allowlist is active). */
+  browserArgs: string[];
 }
 
 function firstLine(text: string): string {
@@ -361,61 +375,6 @@ export function assertNavigationOk(
       `Navigation to ${url} returned HTTP ${status}; refusing to audit an error page. Pass --allow-http-errors (MCP: allowHttpErrors: true) to audit it anyway.`,
     );
   }
-}
-
-/** Normalizes allowlist entries to the hostname form the WHATWG URL parser produces (IDN → punycode, lowercase, no brackets). */
-export function normalizeHostList(hosts: readonly string[]): string[] {
-  const out: string[] = [];
-  for (const raw of hosts) {
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim().toLowerCase();
-    if (!trimmed) continue;
-    let host = trimmed.replace(/^\[|\]$/g, '');
-    try {
-      const bracketed = host.includes(':') ? `[${host}]` : host;
-      host = new URL(`http://${bracketed}/`).hostname.replace(/^\[|\]$/g, '');
-    } catch {
-      // keep the literal entry; it can only match an identical hostname
-    }
-    if (!out.includes(host)) out.push(host);
-  }
-  return out;
-}
-
-/**
- * Returns a predicate deciding whether the browser may request `url` under a host allowlist:
- * `data:`/`blob:`/`about:` are local and always allowed; `http(s):`/`ws(s):` only for listed
- * hosts (compared after WHATWG URL parsing, so userinfo `user@host`, IDN and numeric IP forms
- * cannot spoof the host); `file:` only with `allowFileUrls`; every other scheme is blocked.
- */
-export function createRequestGuard(
-  allowedHosts: readonly string[],
-  allowFileUrls = false,
-): (url: string) => boolean {
-  const hosts = new Set(normalizeHostList(allowedHosts));
-  return (rawUrl: string): boolean => {
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return false;
-    }
-    switch (parsed.protocol) {
-      case 'data:':
-      case 'blob:':
-      case 'about:':
-        return true;
-      case 'file:':
-        return allowFileUrls;
-      case 'http:':
-      case 'https:':
-      case 'ws:':
-      case 'wss:':
-        return hosts.size === 0 || hosts.has(parsed.hostname.toLowerCase().replace(/^\[|\]$/g, ''));
-      default:
-        return false;
-    }
-  };
 }
 
 type CdpSend = (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -456,32 +415,6 @@ export function createRequestPausedHandler(
   };
 }
 
-/**
- * In-page guard for `WebSocket` (the CDP Fetch domain does not intercept WebSocket handshakes).
- * Best effort: it runs before page scripts in every same-process frame.
- */
-export function buildWebSocketGuardScript(allowedHosts: readonly string[]): string {
-  const hosts = JSON.stringify(normalizeHostList(allowedHosts));
-  return `(() => {
-  const allowed = new Set(${hosts});
-  const Native = globalThis.WebSocket;
-  if (typeof Native !== 'function') return;
-  const Guarded = function WebSocket(url, protocols) {
-    const target = new URL(String(url), globalThis.location ? globalThis.location.href : undefined);
-    const host = target.hostname.toLowerCase().replace(/^\\[|\\]$/g, '');
-    if (!allowed.has(host)) {
-      throw new DOMException('Blocked by layout-scan --allowed-hosts: ' + host, 'SecurityError');
-    }
-    return protocols === undefined ? new Native(target.href) : new Native(target.href, protocols);
-  };
-  Guarded.prototype = Native.prototype;
-  for (const key of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
-    Object.defineProperty(Guarded, key, { value: Native[key] });
-  }
-  Object.defineProperty(globalThis, 'WebSocket', { value: Guarded, writable: false, configurable: false });
-})();`;
-}
-
 interface PlaywrightCdpSessionLike {
   send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   on: (event: string, listener: (params: unknown) => void) => void;
@@ -506,9 +439,6 @@ async function installPlaywrightRequestGuard(page: unknown, nav: NavigationPolic
     createRequestPausedHandler((method, params) => session.send(method, params), guard),
   );
   await session.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-  await session.send('Page.addScriptToEvaluateOnNewDocument', {
-    source: buildWebSocketGuardScript(nav.allowedHosts),
-  });
 }
 
 /** Detects pages that ignored the requested mobile width (no `<meta name="viewport">`). */
@@ -526,9 +456,22 @@ function collectAuditWarnings(viewports: readonly ViewportSpec[], reports: reado
   return warnings;
 }
 
+/** Hint for a scheme-less argument: never guess (a file name must not become a DNS lookup). */
+function invalidUrlHint(value: string): string {
+  const looksLikeFile = /\.(html?|xhtml|json|svg|md|txt)$/i.test(value.split(/[?#]/)[0] ?? '') || value.startsWith('.') || value.startsWith('/');
+  const looksLikeHost = /^[a-z\d.-]+(:\d+)?([/?#]|$)/i.test(value) && value.includes('.');
+  const parts = ['layout-scan needs a full URL: http://, https:// or file://.'];
+  if (looksLikeFile) {
+    parts.push(`For a local file use file:///absolute/path/${value.replace(/^[./]+/, '')}.`);
+  } else if (looksLikeHost) {
+    parts.push(`Did you mean https://${value} (or http://${value} for a local dev server)?`);
+  }
+  return parts.join(' ');
+}
+
 /**
- * Normalizes a user-supplied audit URL: `localhost:3000` → `http://`, a bare public host such as
- * `example.com/pricing` → `https://`; only http(s) and file URLs are accepted.
+ * Normalizes a user-supplied audit URL: `localhost:3000` / `127.0.0.1:3000` → `http://`; anything
+ * else must carry an explicit scheme (no guessing). Only http(s) and file URLs are accepted.
  * @internal
  */
 export function normalizeCheckUrl(rawUrl: string): string {
@@ -538,16 +481,13 @@ export function normalizeCheckUrl(rawUrl: string): string {
       ? trimmed
       : /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/i.test(trimmed)
         ? `http://${trimmed}`
-        : // Bare public hostname (`example.com/pricing`): assume https.
-          /^[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)+(:\d+)?([/?#]|$)/i.test(trimmed)
-          ? `https://${trimmed}`
-          : trimmed;
+        : trimmed;
 
   let parsed: URL;
   try {
     parsed = new URL(candidate);
   } catch {
-    throw new Error(`Invalid URL "${rawUrl}". Provide a full http:// or https:// URL.`);
+    throw new Error(`Invalid URL "${rawUrl}". ${invalidUrlHint(trimmed)}`);
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
@@ -950,6 +890,7 @@ async function auditViaNodeCdp(
     '--mute-audio',
     '--disable-gpu',
     ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    ...nav.browserArgs,
     'about:blank',
   ];
 
@@ -1031,9 +972,6 @@ async function auditViaNodeCdp(
             ),
           );
           await client.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-          await client.send('Page.addScriptToEvaluateOnNewDocument', {
-            source: buildWebSocketGuardScript(nav.allowedHosts),
-          });
         }
         await client.send('Page.enable');
         await client.send('Runtime.enable');
@@ -1101,7 +1039,8 @@ async function auditViaNodeCdp(
           throw new Error('Browser evaluation returned an empty layout report.');
         }
 
-        const report = evalRes.result.value;
+        // The page controls its JS world (it can replace `CSS.escape`): sanitize every string.
+        const report = sanitizePageValue(evalRes.result.value);
         if (!report.url || report.url === 'about:blank') {
           report.url = url;
         }
@@ -1193,11 +1132,35 @@ export async function auditUrlWithBrowser(
     allowedHosts: normalizeHostList(options.allowedHosts ?? []),
     allowFileUrls: options.allowFileUrls === true,
     captureScreenshot: options.captureScreenshot === true,
+    browserArgs: [],
   };
   if (nav.allowedHosts.length > 0 && !createRequestGuard(nav.allowedHosts, nav.allowFileUrls)(url)) {
     throw new Error(`Navigation to ${url} is blocked by the host allowlist (${nav.allowedHosts.join(', ')}).`);
   }
 
+  // With an allowlist, all browser traffic (every frame, worker and service worker, fetch and
+  // WebSocket) goes through a loopback proxy that refuses other hosts.
+  let proxy: EgressProxy | null = null;
+  if (nav.allowedHosts.length > 0) {
+    proxy = await startEgressProxy(parseAllowedHosts(nav.allowedHosts));
+    nav.browserArgs = egressProxyBrowserArgs(proxy.url);
+  }
+  try {
+    return await auditUrlWithPolicy(url, viewports, maxCls, checkA11y, screenshotPath, auditInput, nav);
+  } finally {
+    await proxy?.close();
+  }
+}
+
+async function auditUrlWithPolicy(
+  url: string,
+  viewports: ViewportSpec[],
+  maxCls: number,
+  checkA11y: boolean,
+  screenshotPath: string | undefined,
+  auditInput: PageAuditInput,
+  nav: NavigationPolicy,
+): Promise<AuditUrlResult> {
   let reports: LayoutReport[] | null = null;
   let capturedScreenshot: Uint8Array | null = null;
   let capturedFromFailure = false;
@@ -1207,7 +1170,10 @@ export async function auditUrlWithBrowser(
     type LaunchFn = NonNullable<NonNullable<PlaywrightModuleLike['chromium']>['launch']>;
     let browser: Awaited<ReturnType<LaunchFn>> | null = null;
     try {
-      browser = await pw.chromium.launch({ headless: true });
+      browser = await pw.chromium.launch({
+        headless: true,
+        ...(nav.browserArgs.length > 0 ? { args: nav.browserArgs } : {}),
+      });
     } catch {
       // Playwright is installed but its browser cannot launch (e.g. `playwright-core` without
       // downloaded browsers): fall back to a locally installed Chrome/Edge via CDP.
@@ -1706,11 +1672,13 @@ export async function runCliAsync(
             })}\n`
           : parsed.format === 'json' || parsed.json
             ? `${JSON.stringify(
-                baselineJson
-                  ? { ...result, passed, baseline: baselineJson }
-                  : result.reports.length === 1
-                    ? result.reports[0]
-                    : result,
+                // Same top-level shape with or without --baseline (a single report for one
+                // viewport, the { url, passed, maxCls, reports } wrapper otherwise); the baseline
+                // verdict is an extra `baseline` key and never replaces `passed`.
+                {
+                  ...(result.reports.length === 1 ? result.reports[0] : result),
+                  ...(baselineJson ? { baseline: baselineJson } : {}),
+                },
                 null,
                 2,
               )}\n`
@@ -2066,7 +2034,12 @@ function checkMcpUrlPolicy(rawUrl: string, deps: McpServerDeps): string | null {
     return error instanceof Error ? error.message : String(error);
   }
   const parsed = new URL(normalized);
-  const policy = resolveMcpPolicy(deps);
+  let policy: ReturnType<typeof resolveMcpPolicy>;
+  try {
+    policy = resolveMcpPolicy(deps);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
   if (parsed.protocol === 'file:') {
     return policy.allowFileUrls
       ? null
@@ -2628,6 +2601,21 @@ if (isDirectCliExecution()) {
         '[layout-scan] Error: --allowed-hosts requires a comma-separated list of hostnames.\n',
       );
       process.exitCode = EXIT_ERROR;
+    } else if (
+      (() => {
+        try {
+          resolveMcpPolicy(parsedHosts.length > 0 ? { allowedHosts: parsedHosts } : {});
+          return false;
+        } catch (error) {
+          process.stderr.write(
+            `[layout-scan] Error: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+          process.exitCode = EXIT_ERROR;
+          return true;
+        }
+      })()
+    ) {
+      // invalid --allowed-hosts / LAYOUT_SCAN_MCP_ALLOWED_HOSTS entry: fail closed at startup
     } else {
       startMcpStdioServer(process.stdin, process.stdout, {
         ...(mcpArgs.includes('--allow-file-urls') ? { allowFileUrls: true } : {}),

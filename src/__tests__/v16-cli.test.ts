@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   assertNavigationOk,
-  buildWebSocketGuardScript,
   checkSelectorSyntax,
   createRequestGuard,
   createRequestPausedHandler,
@@ -117,12 +116,15 @@ describe('CLI ergonomics', () => {
     }
   });
 
-  it('accepts bare public hostnames as https:// and keeps localhost on http://', () => {
-    expect(normalizeCheckUrl('example.com/pricing')).toBe('https://example.com/pricing');
-    expect(normalizeCheckUrl('sub.example.co.uk:8443?x=1')).toBe('https://sub.example.co.uk:8443/?x=1');
+  it('does not guess a scheme for bare names (file names must not become DNS lookups)', () => {
     expect(normalizeCheckUrl('localhost:5173')).toBe('http://localhost:5173/');
     expect(normalizeCheckUrl('127.0.0.1:8080/a')).toBe('http://127.0.0.1:8080/a');
-    expect(() => normalizeCheckUrl('not a host')).toThrow(/Invalid URL/);
+    expect(() => normalizeCheckUrl('index.html')).toThrow(/Invalid URL "index.html".*file:\/\/\/absolute\/path\/index.html/);
+    expect(() => normalizeCheckUrl('example.com/pricing')).toThrow(
+      /Invalid URL "example.com\/pricing".*Did you mean https:\/\/example.com\/pricing/,
+    );
+    expect(() => normalizeCheckUrl('192.168.1.5:3000')).toThrow(/Invalid URL/);
+    expect(() => normalizeCheckUrl('not a host')).toThrow(/needs a full URL/);
     expect(() => normalizeCheckUrl('javascript:alert(1)')).toThrow();
   });
 
@@ -354,35 +356,40 @@ describe('G-NICE-2: network allowlist', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('builds an in-page WebSocket guard that rejects other hosts', () => {
-    const script = buildWebSocketGuardScript(['localhost']);
-    const created: string[] = [];
-    class FakeWs {
-      static CONNECTING = 0;
-      static OPEN = 1;
-      static CLOSING = 2;
-      static CLOSED = 3;
-      constructor(url: string) {
-        created.push(url);
-      }
-    }
-    const sandbox: Record<string, unknown> = {
-      WebSocket: FakeWs,
-      location: { href: 'http://localhost:3000/' },
-      DOMException,
-      URL,
-      Set,
-      Object,
-      String,
-    };
-    sandbox.globalThis = sandbox;
-    new Function('globalThis', script)(sandbox);
-    const Guarded = sandbox.WebSocket as new (url: string) => unknown;
-    new Guarded('/hmr');
-    expect(created).toEqual(['ws://localhost:3000/hmr'.replace('ws:', 'http:')]);
-    expect(() => new Guarded('wss://evil.com/socket')).toThrow(/Blocked by layout-scan/);
-    expect(() => new Guarded('ws://localhost@evil.com/')).toThrow(/Blocked/);
-    expect((Guarded as unknown as { OPEN: number }).OPEN).toBe(1);
+  it('supports host:port entries and rejects wildcards and URLs with a clear error', () => {
+    const guard = createRequestGuard(['localhost:3000', '127.0.0.1']);
+    expect(guard('http://localhost:3000/')).toBe(true);
+    expect(guard('ws://localhost:3000/hmr')).toBe(true);
+    expect(guard('http://localhost:4000/')).toBe(false);
+    expect(guard('http://localhost/')).toBe(false); // default port 80 != 3000
+    expect(guard('http://127.0.0.1:9999/')).toBe(true);
+    expect(createRequestGuard(['example.com:443'])('https://example.com/')).toBe(true);
+    expect(createRequestGuard(['example.com:443'])('http://example.com/')).toBe(false);
+    expect(normalizeHostList(['LOCALHOST:3000', '[::1]:8080', '::1'])).toEqual([
+      'localhost:3000',
+      '[::1]:8080',
+      '::1',
+    ]);
+    expect(() => normalizeHostList(['*.example.com'])).toThrow(/wildcards are not supported/);
+    expect(() => normalizeHostList(['http://localhost'])).toThrow(/not a URL/);
+    expect(() => normalizeHostList(['localhost:99999'])).toThrow(/port/);
+    expect(() => normalizeHostList(['user@localhost'])).toThrow(/Invalid --allowed-hosts entry/);
+  });
+
+  it('MCP rejects calls when the configured allowlist is malformed (fail closed)', async () => {
+    const auditUrl = stub();
+    const res = await handleMcpMessage(
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'audit_url', arguments: { url: 'http://localhost:3000' } },
+      },
+      { auditUrl, allowedHosts: ['*.localhost'] },
+    );
+    expect((res?.result as { isError: boolean }).isError).toBe(true);
+    expect(JSON.stringify(res)).toContain('wildcards are not supported');
+    expect(auditUrl).not.toHaveBeenCalled();
   });
 
   it('passes the MCP --allowed-hosts policy down to the browser auditor', async () => {
@@ -409,5 +416,59 @@ describe('G-NICE-2: network allowlist', () => {
     );
     expect((rejected?.result as { isError: boolean }).isError).toBe(true);
     expect(auditUrl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('review fixes: control characters and selector tokenizer', () => {
+  const ESC = '\u001b';
+  const hostileSelector = `#q${ESC}[31mRED${ESC}]52;c;cHduZWQ=\u0007\u202e\t::error file=evil.js::X`;
+
+  it('sanitizePageValue strips C0/C1/ESC/bidi controls from every string, keeps numbers', async () => {
+    const { sanitizePageValue } = await import('../core/text-safety');
+    const out = sanitizePageValue({
+      a: hostileSelector,
+      n: 3,
+      list: [{ s: `x\u0085y\u009b` }],
+      ['__proto__']: { polluted: true },
+    } as Record<string, unknown>);
+    expect(JSON.stringify(out)).not.toMatch(/\\u001b|\\u0007|\\u0085|\\u009b|\u202e|\\t/);
+    expect(out.n).toBe(3);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('formatters strip control characters even for reports that were not sanitized', async () => {
+    const { formatForAgent, formatGitHubAnnotations, formatGitHubPrComment } = await import('../index');
+    const r = report(375, {
+      totalIssues: 1,
+      overflow: [
+        {
+          type: 'overflow',
+          severity: 'error',
+          selector: hostileSelector,
+          direction: 'right',
+          overflowPx: 10,
+          viewportWidth: 375,
+          rect: { left: 0, right: 385, width: 385 },
+          message: hostileSelector,
+          suggestedFix: hostileSelector,
+        } as never,
+      ],
+    });
+    for (const text of [formatForAgent(r), formatGitHubAnnotations(r), formatGitHubPrComment(r)]) {
+      // eslint-disable-next-line no-control-regex
+      expect(text.replace(/[\r\n]/g, '')).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/);
+      expect(text.split('\n').some((l) => l.startsWith('::error file=evil'))).toBe(false);
+    }
+  });
+
+  it('accepts ; { } inside quoted attribute values and still rejects CSS rules', () => {
+    expect(checkSelectorSyntax('[style*="display:none;"]')).toBeNull();
+    expect(checkSelectorSyntax('a[href$="}"]')).toBeNull();
+    expect(checkSelectorSyntax("a[title='{x}']")).toBeNull();
+    expect(checkSelectorSyntax('a[href$="\\""]')).toBeNull();
+    expect(checkSelectorSyntax('#chat { display: none }')).toMatch(/not a CSS rule/);
+    expect(checkSelectorSyntax('a;b')).toMatch(/not a CSS rule/);
+    expect(checkSelectorSyntax('a,,b')).toMatch(/empty selector/);
+    expect(checkSelectorSyntax('a\\')).toMatch(/backslash/);
   });
 });
