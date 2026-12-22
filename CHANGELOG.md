@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-22
+
+### Behaviour changes
+- **`layout-scan mcp` rejects unknown options** with exit code `2` and a usage line. They used to be ignored, so a misspelled `--allowed-host localhost` started a server with no host allowlist at all. Accepted options are `--allow-file-urls` and `--allowed-hosts <list>` / `--allowed-hosts=<list>`. Remove any other argument from your MCP client configuration.
+
+### Security
+- `--allowed-hosts` may now be repeated; the lists are merged. Previously only the first flag counted.
+- `LAYOUT_SCAN_MCP_ALLOWED_HOSTS` set to separators only (for example `" , "`) now fails closed at startup, like an empty `--allowed-hosts` value. It used to allow every host. Unset or empty still means "no allowlist".
+- Page-controlled strings are now also stripped of invisible characters that can hide text from a human reviewer while a model still reads it: Unicode tag characters U+E0000–U+E007F ("ASCII smuggling"), U+061C (Arabic letter mark, a bidi control), U+200B, U+2060–U+2064, U+FEFF and U+FFF9–U+FFFB. ZWNJ and ZWJ are kept.
+- The `audit_url` and `get_layout_snapshot` tool descriptions now say that selectors, names, URLs and text in the result come from the audited page and are data, not instructions.
+- SECURITY.md recommends Playwright `>= 1.55.1` (GHSA-7mvr-c777-76hp: older browser reinstall scripts skipped TLS certificate checks) and notes that Playwright is resolved from the working directory.
+
+### Changed
+- `parseMcpArgs()` is exported from the CLI module (internal; used by `layout-scan mcp`).
+- CI:
+  - Every action is pinned by commit SHA and runs on the node24 action runtime: `actions/checkout` v7.0.1, `actions/setup-node` v7.2.0, `actions/configure-pages` v6.0.0, `actions/upload-pages-artifact` v5.0.1, `actions/deploy-pages` v5.0.1. All checkouts use `persist-credentials: false`, and every job has a timeout.
+  - The unit suite runs on Node 20, 22, 24 and 26 (26 is the active LTS). The Node 18 smoke job stays and also checks that an unknown `mcp` option fails.
+  - `publint` and `@arethetypeswrong/cli` are pinned to exact versions.
+  - The demo deployment builds on Node 24, and only its deploy job holds `pages: write` / `id-token: write`.
+  - Dependabot updates npm and GitHub Actions weekly, grouped, with a 7-day cooldown.
+- Publishing: the workflow now documents npm trusted publishing (OIDC) as the release path, with `NPM_TOKEN` only as a fallback. It requires npm >= 11.5.1, runs in the `npm-publish` environment and does not restore a dependency cache. See the new `RELEASING.md`.
+- Dev dependencies: `typescript-eslint` 8.76.0 and `@types/node` 22.20.8. Every package in the update had been published for at least 7 days. No runtime dependency changes (still zero).
+
 ## [1.6.0] - 2026-12-22
 
 ### Behaviour changes
