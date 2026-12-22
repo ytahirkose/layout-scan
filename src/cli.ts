@@ -353,6 +353,35 @@ interface NavigationPolicy {
   captureScreenshot: boolean;
   /** Extra Chromium switches (the egress proxy, when an allowlist is active). */
   browserArgs: string[];
+  /** Records a request refused by the page-level CDP Fetch guard. */
+  onBlocked: (url: string) => void;
+}
+
+/** `host:port` (or `scheme:`) label of a refused URL, for warnings; never the path or query. */
+export function blockedRequestLabel(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'ws:' || u.protocol === 'wss:') {
+      const port = u.port || (u.protocol === 'https:' || u.protocol === 'wss:' ? '443' : '80');
+      return `${u.hostname}:${port}`;
+    }
+    return u.protocol;
+  } catch {
+    return '(invalid URL)';
+  }
+}
+
+/** Warning line summarizing requests refused by the allowlist, or `null` when none were. */
+export function formatBlockedWarning(total: number, labels: readonly string[]): string | null {
+  if (total <= 0) return null;
+  const unique = [...new Set(labels.map((l) => sanitizeLabel(l)))];
+  const shown = unique.slice(0, 5);
+  const more = unique.length > shown.length ? `, +${unique.length - shown.length} more` : '';
+  return `${total} request(s) to unlisted hosts were refused by --allowed-hosts (${shown.join(', ')}${more}). If the page needs them (fonts, CSS, APIs), add those hosts; otherwise the audited layout may differ from production.`;
+}
+
+function sanitizeLabel(label: string): string {
+  return label.replace(/[^\w.:\-[\]()]/g, '').slice(0, 100);
 }
 
 function firstLine(text: string): string {
@@ -436,7 +465,7 @@ async function installPlaywrightRequestGuard(page: unknown, nav: NavigationPolic
   // (Playwright's page.route() does not see redirect hops).
   session.on(
     'Fetch.requestPaused',
-    createRequestPausedHandler((method, params) => session.send(method, params), guard),
+    createRequestPausedHandler((method, params) => session.send(method, params), guard, nav.onBlocked),
   );
   await session.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
 }
@@ -968,7 +997,11 @@ async function auditViaNodeCdp(
           unsubscribers.push(
             client.onEvent(
               'Fetch.requestPaused',
-              createRequestPausedHandler((method, params) => client.send(method, params), guard),
+              createRequestPausedHandler(
+                (method, params) => client.send(method, params),
+                guard,
+                nav.onBlocked,
+              ),
             ),
           );
           await client.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
@@ -1127,12 +1160,18 @@ export async function auditUrlWithBrowser(
       : {}),
   };
 
+  let pageBlockedTotal = 0;
+  const pageBlocked: string[] = [];
   const nav: NavigationPolicy = {
     allowHttpErrors: options.allowHttpErrors === true,
     allowedHosts: normalizeHostList(options.allowedHosts ?? []),
     allowFileUrls: options.allowFileUrls === true,
     captureScreenshot: options.captureScreenshot === true,
     browserArgs: [],
+    onBlocked: (blockedUrl: string) => {
+      pageBlockedTotal++;
+      if (pageBlocked.length < 200) pageBlocked.push(blockedRequestLabel(blockedUrl));
+    },
   };
   if (nav.allowedHosts.length > 0 && !createRequestGuard(nav.allowedHosts, nav.allowFileUrls)(url)) {
     throw new Error(`Navigation to ${url} is blocked by the host allowlist (${nav.allowedHosts.join(', ')}).`);
@@ -1146,7 +1185,14 @@ export async function auditUrlWithBrowser(
     nav.browserArgs = egressProxyBrowserArgs(proxy.url);
   }
   try {
-    return await auditUrlWithPolicy(url, viewports, maxCls, checkA11y, screenshotPath, auditInput, nav);
+    const result = await auditUrlWithPolicy(url, viewports, maxCls, checkA11y, screenshotPath, auditInput, nav);
+    const blockedWarning = formatBlockedWarning(
+      pageBlockedTotal + (proxy?.blockedCount() ?? 0),
+      [...pageBlocked, ...(proxy?.blocked ?? [])],
+    );
+    return blockedWarning
+      ? { ...result, warnings: [...(result.warnings ?? []), blockedWarning] }
+      : result;
   } finally {
     await proxy?.close();
   }
@@ -2447,7 +2493,7 @@ export function startMcpStdioServer(
   inputStream: NodeJS.ReadableStream = process.stdin,
   outputStream: NodeJS.WritableStream = process.stdout,
   deps: McpServerDeps = {},
-): void {
+): Promise<void> {
   let buffer = '';
   let chain = Promise.resolve();
 
@@ -2522,12 +2568,17 @@ export function startMcpStdioServer(
     }
   });
 
-  inputStream.on('end', () => {
-    if (buffer.trim()) {
-      const remaining = buffer;
-      buffer = '';
-      enqueue(remaining);
-    }
+  // Resolves once the client closed stdin and every queued request was answered, so the CLI can
+  // exit instead of waiting for the event loop to drain (lingering sockets must not keep it alive).
+  return new Promise<void>((resolve) => {
+    inputStream.on('end', () => {
+      if (buffer.trim()) {
+        const remaining = buffer;
+        buffer = '';
+        enqueue(remaining);
+      }
+      void chain.then(() => resolve());
+    });
   });
 }
 
@@ -2617,9 +2668,12 @@ if (isDirectCliExecution()) {
     ) {
       // invalid --allowed-hosts / LAYOUT_SCAN_MCP_ALLOWED_HOSTS entry: fail closed at startup
     } else {
-      startMcpStdioServer(process.stdin, process.stdout, {
+      void startMcpStdioServer(process.stdin, process.stdout, {
         ...(mcpArgs.includes('--allow-file-urls') ? { allowFileUrls: true } : {}),
         ...(parsedHosts.length > 0 ? { allowedHosts: parsedHosts } : {}),
+      }).then(() => {
+        // stdin closed and all answers written: exit after stdout is flushed.
+        process.stdout.write('', () => process.exit(process.exitCode ?? 0));
       });
     }
   } else {
