@@ -1,6 +1,7 @@
 // Real-browser regression tests for the 1.6.0 review findings (ignore mechanisms, RTL, hidden
 // descendants, candidate caps, hostile page strings, browser-wide host allowlist).
 import { spawn } from 'node:child_process';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -61,6 +62,10 @@ let evil;
 let base;
 let GP;
 let EP;
+let UDP;
+let udpSocket;
+let openStreams = 0;
+const udpHits = [];
 const evilHits = [];
 const goodHits = [];
 
@@ -77,10 +82,21 @@ beforeAll(async () => {
   });
   await new Promise((r) => evil.listen(0, '127.0.0.1', r));
   EP = evil.address().port;
+  udpSocket = dgram.createSocket('udp4');
+  udpSocket.on('message', (msg, rinfo) => udpHits.push(`${msg.length}B from ${rinfo.address}:${rinfo.port}`));
+  await new Promise((r) => udpSocket.bind(0, '127.0.0.1', r));
+  UDP = udpSocket.address().port;
   const E = `b.localhost:${EP}`;
   server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     goodHits.push(`${req.headers.host}${u.pathname}`);
+    if (u.pathname === '/sse' || u.pathname === '/stream') {
+      openStreams++;
+      req.on('close', () => openStreams--);
+      res.writeHead(200, { 'content-type': u.pathname === '/sse' ? 'text/event-stream' : 'text/plain' });
+      res.write(u.pathname === '/sse' ? 'data: 1\n\n' : 'chunk');
+      return; // never ends
+    }
     if (u.pathname === '/sw.js') {
       res.setHeader('content-type', 'text/javascript');
       return res.end(`self.addEventListener('install',e=>{e.waitUntil(fetch('http://${E}/sw-install-fetch').catch(()=>{}));self.skipWaiting();});`);
@@ -97,6 +113,9 @@ beforeAll(async () => {
       '/al-oopif': `${head}<iframe src="http://127.0.0.1:${GP}/inner"></iframe>`,
       '/al-subres': `${head}<img src="http://${E}/img"><script>fetch('http://${E}/fetch').catch(()=>{});navigator.sendBeacon('http://${E}/beacon');new EventSource('http://${E}/es');</script>`,
       '/al-allowed-ws': `${head}<script>try{new WebSocket('ws://localhost:${GP}/allowed-ws')}catch(e){}</script>`,
+      '/al-webrtc': `${head}<script>(async()=>{for(const urls of ['stun:127.0.0.1:${UDP}','turn:127.0.0.1:${UDP}?transport=udp']){try{const pc=new RTCPeerConnection({iceServers:[{urls,username:'u',credential:'c'}]});pc.createDataChannel('d');await pc.setLocalDescription(await pc.createOffer());}catch(e){}}})()</script>`,
+      '/al-sse': `${head}<script>new EventSource('/sse');fetch('/stream').then(r=>r.body.getReader().read()).catch(()=>{});</script>`,
+      '/al-blocked-font': `${head}<link rel=stylesheet href="http://${E}/font.css"><p>x</p>`,
     };
     const body = pages[u.pathname] ?? allowlist[u.pathname];
     if (!body) {
@@ -118,6 +137,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (server) await new Promise((r) => server.close(r));
   if (evil) await new Promise((r) => evil.close(r));
+  if (udpSocket) udpSocket.close();
 });
 
 const json = async (pathName, extra = []) => {
@@ -250,6 +270,79 @@ describe.skipIf(!runnable)('browser-wide host allowlist (finding 3)', () => {
   it('pages may still reassign window.WebSocket under an allowlist', async () => {
     const out = await audit('/ws-reassign');
     expect(out.result.isError).toBe(false);
+  });
+
+  it('WebRTC STUN/TURN UDP never reaches an unlisted IP:port (and does without an allowlist)', async () => {
+    udpHits.length = 0;
+    await audit('/al-webrtc');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(udpHits).toEqual([]);
+    // control: without --allowed-hosts the same page does send UDP, so the listener works
+    const msg = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'audit_url', arguments: { url: `${base}/al-webrtc`, viewport: 'mobile', waitForClsMs: 1500 } },
+    });
+    await run(['mcp'], `${msg}\n`);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(udpHits.length).toBeGreaterThan(0);
+  });
+
+  it('refused requests are reported as a warning (count and hosts, no paths)', async () => {
+    const out = await audit('/al-blocked-font');
+    expect(out.result.structuredContent.warnings.join(' ')).toMatch(
+      new RegExp(`request\\(s\\) to unlisted hosts were refused by --allowed-hosts \\(b\\.localhost:${EP}`),
+    );
+    expect(out.result.structuredContent.warnings.join(' ')).not.toContain('font.css');
+  });
+
+  it('streaming responses do not keep the API process alive after the audit', async () => {
+    const script = `const { auditUrlWithBrowser } = require(${JSON.stringify(cli)});
+      const t0 = Date.now();
+      auditUrlWithBrowser({ url: ${JSON.stringify(`${base}/al-sse`)}, viewports: [{ name: 'mobile', width: 375, height: 812 }], waitForClsMs: 800, allowedHosts: ['localhost'] })
+        .then((r) => console.log('done', r.passed, Date.now() - t0), (e) => console.log('err', e.message));`;
+    const t0 = Date.now();
+    const res = await new Promise((resolve) => {
+      const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (d) => (out += d));
+      const killer = setTimeout(() => child.kill(), 30_000);
+      child.on('close', (code, signal) => {
+        clearTimeout(killer);
+        resolve({ code, signal, out });
+      });
+    });
+    expect(res.out).toMatch(/^done true/);
+    expect(res.signal).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(20_000);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(openStreams).toBe(0);
+  });
+
+  it('mcp --allowed-hosts exits promptly when stdin closes after a streaming page', async () => {
+    const t0 = Date.now();
+    const res = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [cli, 'mcp', '--allowed-hosts', 'localhost'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (d) => {
+        out += d;
+        if (out.includes('"id":1')) child.stdin.end();
+      });
+      const killer = setTimeout(() => child.kill(), 30_000);
+      child.on('close', (code, signal) => {
+        clearTimeout(killer);
+        resolve({ code, signal, out, ms: Date.now() - t0 });
+      });
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'audit_url', arguments: { url: `${base}/al-sse`, viewport: 'mobile', waitForClsMs: 800 } } })}\n`,
+      );
+    });
+    expect(res.signal).toBeNull();
+    expect(res.code).toBe(0);
+    expect(res.ms).toBeLessThan(20_000);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(openStreams).toBe(0);
   });
 
   it('a wildcard allowlist entry fails closed at startup', async () => {
