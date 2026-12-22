@@ -328,6 +328,11 @@ export interface LayoutReport {
   touchTargets?: TouchTargetIssue[];
   /** Detected WCAG low-contrast text elements (optional for backwards compatibility with 1.3 reports). */
   contrast?: ContrastIssue[];
+  /**
+   * Number of `kind: 'content'` overflow findings left out of `overflow` because a scan lists at
+   * most 100 of them (the largest first). Absent when nothing was omitted. Since `1.6.0`.
+   */
+  omittedContentOverflows?: number;
   /** Total count across all detected issue arrays. */
   totalIssues: number;
 }

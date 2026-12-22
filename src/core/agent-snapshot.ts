@@ -183,6 +183,10 @@ function buildAgentSnapshot(
     topIssues[cat] = kept;
     if (dropped > 0) truncated[cat] = dropped;
   }
+  const omittedContent = report.omittedContentOverflows;
+  if (typeof omittedContent === 'number' && Number.isFinite(omittedContent) && omittedContent > 0) {
+    truncated.overflow = (truncated.overflow ?? 0) + Math.floor(omittedContent);
+  }
 
   const total = errorCount + warningCount + noteCount;
 

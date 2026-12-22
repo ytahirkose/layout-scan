@@ -732,6 +732,7 @@ export function createLayoutEngine() {
     root: Element | Document,
     maxDepth: number,
     visitor: (el: Element, depth: number) => void,
+    onIgnored?: (el: Element) => void,
   ): void => {
     if (!root) return;
     const startNode =
@@ -749,7 +750,10 @@ export function createLayoutEngine() {
       if (!current) continue;
       const { el, depth } = current;
 
-      if (isIgnoredElement(el)) continue;
+      if (isIgnoredElement(el)) {
+        if (onIgnored && !IGNORED_TAGS.has(el.tagName.toUpperCase())) onIgnored(el);
+        continue;
+      }
 
       visitor(el, depth);
 
@@ -1584,6 +1588,11 @@ export function createLayoutEngine() {
     const exceedsLeft = leftOverflow > tolerance;
 
     if (!exceedsRight && !exceedsLeft) return null;
+    // Entirely parked past the left edge (`left: -9999px` skip links / off-screen a11y text):
+    // in a left-to-right document it neither shows nor makes the page scroll, so it is intentional.
+    if (!exceedsRight && docRight <= 0 && readStyleProperty(style, 'direction') !== 'rtl') {
+      return null;
+    }
     if (isClippedByAncestor(el, position === 'fixed', viewportWidth, tolerance, ctx)) return null;
 
     const overflowPx = Math.round(Math.max(rightOverflow, leftOverflow));
@@ -1630,18 +1639,61 @@ export function createLayoutEngine() {
   interface ContentOverflowCandidate {
     el: Element;
     overflowPx: number;
+    direction: 'left' | 'right';
+    /** Document x of the content edge that spills past the viewport (right edge for LTR, left for RTL). */
+    contentEdge: number;
     docLeft: number;
-    contentRight: number;
     width: number;
   }
 
+  /** An element excluded from blame (ignored subtree or invisible box) and how far right its content reaches. */
+  interface ExcludedExtent {
+    el: Element;
+    right: number;
+    hidden: boolean;
+  }
+
   const SCROLLABLE_CONTENT_TAGS = new Set(['PRE', 'CODE', 'TABLE', 'KBD', 'SAMP']);
+
+  /** Upper bound on `kind: 'content'` findings per scan; the rest are counted in `omittedContentOverflows`. */
+  const MAX_CONTENT_OVERFLOW_ISSUES = 100;
+
+  /** Right edge (document x) of an element's border box or of its visible-overflow content, whichever is further. */
+  const measureRightExtent = (el: Element, ctx: ScanContext): number => {
+    const rect = ctx.getRect(el);
+    if (!rect) return 0;
+    const scrollX = window.scrollX || window.pageXOffset || 0;
+    const style = ctx.getStyle(el);
+    const fixed = style ? readStyleProperty(style, 'position') === 'fixed' : false;
+    const docLeft = rect.left + (fixed ? 0 : scrollX);
+    let right = docLeft + rect.width;
+    const htmlEl = el as HTMLElement;
+    const overflowX = style ? readOverflowValues(style).overflowX : 'visible';
+    if ((!overflowX || overflowX === 'visible') && typeof htmlEl.scrollWidth === 'number') {
+      const clientLeft = typeof htmlEl.clientLeft === 'number' ? htmlEl.clientLeft : 0;
+      right = Math.max(right, docLeft + clientLeft + htmlEl.scrollWidth);
+    }
+    return right;
+  };
+
+  /**
+   * Invisible boxes still widen their ancestors' scrollable overflow; they must never be blamed as
+   * "content overflow" of an ancestor (e.g. a `visibility: hidden` submenu at `left: 100%`).
+   */
+  const isInvisibleBox = (el: Element, style: CSSStyleDeclaration, ctx: ScanContext): boolean => {
+    if (style.display === 'none' || style.display === 'contents') return false;
+    if (style.visibility === 'hidden' || style.visibility === 'collapse') return true;
+    const opacity = Number.parseFloat(readStyleProperty(style, 'opacity') || '1');
+    if (Number.isFinite(opacity) && opacity <= 0) return true;
+    return isVisuallyHidden(el, style, ctx);
+  };
 
   /**
    * Records an element whose own box fits the viewport but whose `overflow-x: visible` content
    * (long unbreakable words/URLs, `<pre>` lines, fixed-width tables) spills past the viewport and
    * makes the page scroll horizontally. Resolved after the walk so only the innermost culprit is
-   * reported (scrollable overflow propagates through every `visible` ancestor).
+   * reported (scrollable overflow propagates through every `visible` ancestor). Right-to-left boxes
+   * spill to the left; vertical writing modes are skipped (conservative: no false positives).
    */
   const collectContentOverflowCandidate = (
     el: Element,
@@ -1658,36 +1710,87 @@ export function createLayoutEngine() {
     const scrollWidth = typeof htmlEl.scrollWidth === 'number' ? htmlEl.scrollWidth : 0;
     const clientWidth = typeof htmlEl.clientWidth === 'number' ? htmlEl.clientWidth : 0;
     if (clientWidth <= 0 || scrollWidth - clientWidth <= tolerance) return;
+    const writingMode = readStyleProperty(style, 'writing-mode');
+    if (writingMode && writingMode !== 'horizontal-tb') return;
     const rect = ctx.getRect(el);
     if (!rect) return;
     const position = readStyleProperty(style, 'position');
     const scrollX = window.scrollX || window.pageXOffset || 0;
     const docLeft = rect.left + (position === 'fixed' ? 0 : scrollX);
     const clientLeft = typeof htmlEl.clientLeft === 'number' ? htmlEl.clientLeft : 0;
-    const contentRight = docLeft + clientLeft + scrollWidth;
-    const overflowPx = Math.round(contentRight - viewportWidth);
+    const rtl = readStyleProperty(style, 'direction') === 'rtl';
+    let direction: 'left' | 'right';
+    let contentEdge: number;
+    let overflowPx: number;
+    if (rtl) {
+      // RTL content starts at the right padding edge and spills to the left.
+      contentEdge = docLeft + clientLeft + clientWidth - scrollWidth;
+      overflowPx = Math.round(-contentEdge);
+      direction = 'left';
+    } else {
+      contentEdge = docLeft + clientLeft + scrollWidth;
+      overflowPx = Math.round(contentEdge - viewportWidth);
+      direction = 'right';
+    }
     if (overflowPx <= tolerance) return;
     if (isClippedByAncestor(el, position === 'fixed', viewportWidth, tolerance, ctx)) return;
-    candidates.push({ el, overflowPx, docLeft, contentRight, width: rect.width });
+    candidates.push({ el, overflowPx, direction, contentEdge, docLeft, width: rect.width });
+  };
+
+  /** Marks `el` and its composed ancestors (stopping at already-marked nodes: linear overall). */
+  const markAncestors = (el: Element, marked: WeakSet<Element>, includeSelf: boolean): void => {
+    let node: Element | null = includeSelf ? el : getComposedParent(el);
+    while (node && !marked.has(node)) {
+      marked.add(node);
+      node = getComposedParent(node);
+    }
+  };
+
+  /** Records, on every ancestor, the furthest right extent of excluded descendants. */
+  const markExcludedExtents = (excluded: readonly ExcludedExtent[]): WeakMap<Element, number> => {
+    const extents = new WeakMap<Element, number>();
+    for (const entry of excluded) {
+      let node: Element | null = getComposedParent(entry.el);
+      while (node) {
+        const prev = extents.get(node);
+        if (prev !== undefined && prev >= entry.right) break;
+        extents.set(node, entry.right);
+        node = getComposedParent(node);
+      }
+    }
+    return extents;
   };
 
   const resolveContentOverflows = (
     candidates: ContentOverflowCandidate[],
     boxElements: readonly Element[],
+    excluded: readonly ExcludedExtent[],
     viewportWidth: number,
     tolerance: number,
     ctx: ScanContext,
     flaggedOverflows: WeakMap<Element, number>,
     includeRefs: boolean,
-  ): OverflowIssue[] => {
+  ): { issues: OverflowIssue[]; omitted: number } => {
     const issues: OverflowIssue[] = [];
+    if (candidates.length === 0) return { issues, omitted: 0 };
+
+    // Innermost culprit only: a candidate with a candidate or an overflowing box below it is
+    // explained by that descendant. Marking ancestors once keeps this O(nodes), not O(C·(C+B)).
+    const hasCulpritBelow = new WeakSet<Element>();
+    for (const candidate of candidates) markAncestors(candidate.el, hasCulpritBelow, false);
+    for (const boxEl of boxElements) markAncestors(boxEl, hasCulpritBelow, false);
+    const excludedExtents = markExcludedExtents(excluded);
+
+    const kept: ContentOverflowCandidate[] = [];
     for (const candidate of candidates) {
       const { el } = candidate;
-      // Keep only the innermost culprit: an inner candidate or an overflowing box explains it.
-      const explainedByDescendant =
-        candidates.some((other) => other !== candidate && el.contains(other.el)) ||
-        boxElements.some((boxEl) => boxEl !== el && el.contains(boxEl));
-      if (explainedByDescendant) continue;
+      if (hasCulpritBelow.has(el)) continue;
+      // Ignored (`data-layout-scan-ignore` / `ignoreSelectors`) or invisible descendants that reach
+      // this far explain the overflow: never blame their ancestor for them.
+      if (candidate.direction === 'right') {
+        const excludedRight = excludedExtents.get(el);
+        if (excludedRight !== undefined && excludedRight >= candidate.contentEdge - tolerance) continue;
+      }
       let anc: Element | null = getComposedParent(el);
       let explainedByAncestor = false;
       while (anc && anc !== document.documentElement && anc !== document.body) {
@@ -1699,25 +1802,40 @@ export function createLayoutEngine() {
         anc = getComposedParent(anc);
       }
       if (explainedByAncestor) continue;
-      flaggedOverflows.set(el, candidate.overflowPx);
+      kept.push(candidate);
+    }
 
+    kept.sort((a, b) => b.overflowPx - a.overflowPx);
+    const omitted = Math.max(0, kept.length - MAX_CONTENT_OVERFLOW_ISSUES);
+    for (const candidate of kept.slice(0, MAX_CONTENT_OVERFLOW_ISSUES)) {
+      const { el } = candidate;
+      flaggedOverflows.set(el, candidate.overflowPx);
       const selector = ctx.getSelector(el);
       const reactSource = ctx.getReact(el);
       const scrollableTag = SCROLLABLE_CONTENT_TAGS.has(el.tagName.toUpperCase());
+      const right = candidate.direction === 'right';
       const issue: OverflowIssue = {
         type: 'overflow',
         kind: 'content',
         selector,
         overflowPx: candidate.overflowPx,
-        direction: 'right',
-        rect: {
-          left: Math.round(candidate.docLeft),
-          right: Math.round(candidate.contentRight),
-          width: Math.round(candidate.width),
-        },
+        direction: candidate.direction,
+        rect: right
+          ? {
+              left: Math.round(candidate.docLeft),
+              right: Math.round(candidate.contentEdge),
+              width: Math.round(candidate.width),
+            }
+          : {
+              left: Math.round(candidate.contentEdge),
+              right: Math.round(candidate.docLeft + candidate.width),
+              width: Math.round(candidate.width),
+            },
         viewportWidth,
         ...(reactSource ? { reactSource } : {}),
-        message: `${selector} fits the ${viewportWidth}px viewport, but its content (long unbreakable text, a code line, or fixed-width content) overflows it by +${candidate.overflowPx}px and makes the page scroll horizontally.`,
+        message: right
+          ? `${selector} fits the ${viewportWidth}px viewport, but its content (long unbreakable text, a code line, or fixed-width content) overflows it by +${candidate.overflowPx}px and makes the page scroll horizontally.`
+          : `${selector} fits the ${viewportWidth}px viewport, but its right-to-left content (long unbreakable text, a code line, or fixed-width content) spills past the left edge by +${candidate.overflowPx}px.`,
         suggestedFix: scrollableTag
           ? `Let ${selector} scroll on its own (overflow-x: auto; max-width: 100%) instead of widening the page.`
           : `Allow wrapping inside ${selector} (overflow-wrap: anywhere; or word-break: break-word for long URLs/words), or constrain the fixed-width child (max-width: 100%).`,
@@ -1727,7 +1845,7 @@ export function createLayoutEngine() {
       }
       issues.push(issue);
     }
-    return issues;
+    return { issues, omitted };
   };
 
   /**
@@ -1739,6 +1857,7 @@ export function createLayoutEngine() {
     viewportWidth: number,
     tolerance: number,
     ctx: ScanContext,
+    excluded: readonly ExcludedExtent[] = [],
   ): OverflowIssue | null => {
     const root = document.documentElement;
     if (!root || viewportWidth <= 0) return null;
@@ -1761,6 +1880,33 @@ export function createLayoutEngine() {
       }
     } catch {
       // ignore selector errors (validated earlier)
+    }
+    let widestHidden: ExcludedExtent | null = null;
+    for (const entry of excluded) {
+      if (entry.right <= viewportWidth + tolerance) continue;
+      if (!entry.hidden) return null; // an ignored subtree widens the page: intentional
+      if (!widestHidden || entry.right > widestHidden.right) widestHidden = entry;
+    }
+    if (widestHidden) {
+      const selector = ctx.getSelector(widestHidden.el);
+      const reactSource = ctx.getReact(widestHidden.el);
+      const rect = ctx.getRect(widestHidden.el);
+      return {
+        type: 'overflow',
+        kind: 'document',
+        selector,
+        overflowPx,
+        direction: 'right',
+        rect: {
+          left: Math.round(rect ? rect.left : 0),
+          right: Math.round(widestHidden.right),
+          width: Math.round(rect ? rect.width : 0),
+        },
+        viewportWidth,
+        ...(reactSource ? { reactSource } : {}),
+        message: `The page scrolls horizontally (document is ${scrollWidth}px wide in a ${viewportWidth}px viewport) because the invisible element ${selector} (visibility: hidden, opacity: 0 or clipped) still extends to ${Math.round(widestHidden.right)}px.`,
+        suggestedFix: `Remove ${selector} from layout while hidden (display: none), or keep it inside the viewport (e.g. open submenus to the left near the edge), or clip it with overflow-x: clip on its positioned ancestor.`,
+      };
     }
     return {
       type: 'overflow',
@@ -2649,6 +2795,12 @@ export function createLayoutEngine() {
     const flaggedOverflows = new WeakMap<Element, number>();
     const contentCandidates: ContentOverflowCandidate[] = [];
     const boxOverflowElements: Element[] = [];
+    const excludedExtents: ExcludedExtent[] = [];
+    const recordExcluded = (el: Element, hidden: boolean): void => {
+      if (viewportWidth <= 0) return;
+      const right = measureRightExtent(el, ctx);
+      if (right > viewportWidth + overflowTolerance) excludedExtents.push({ el, right, hidden });
+    };
 
     const overflow: OverflowIssue[] = [];
     const sticky: StickyIssue[] = [];
@@ -2660,7 +2812,12 @@ export function createLayoutEngine() {
       if (el === document.documentElement || el === document.body) return;
 
       const style = ctx.getStyle(el);
-      if (!style || !isVisibleElement(el, style, ctx)) return;
+      if (!style) return;
+      if (!isVisibleElement(el, style, ctx)) {
+        if (isInvisibleBox(el, style, ctx)) recordExcluded(el, true);
+        return;
+      }
+      if (isInvisibleBox(el, style, ctx)) recordExcluded(el, true);
 
       const ovIssue = inspectOverflowForElement(
         el,
@@ -2705,21 +2862,26 @@ export function createLayoutEngine() {
         const contrastIssue = inspectContrastForElement(el, style, ctx, includeRefs);
         if (contrastIssue) contrast.push(contrastIssue);
       }
-    });
+    }, (ignoredEl) => recordExcluded(ignoredEl, false));
 
-    overflow.push(
-      ...resolveContentOverflows(
-        contentCandidates,
-        boxOverflowElements,
+    const contentResult = resolveContentOverflows(
+      contentCandidates,
+      boxOverflowElements,
+      excludedExtents,
+      viewportWidth,
+      overflowTolerance,
+      ctx,
+      flaggedOverflows,
+      includeRefs,
+    );
+    overflow.push(...contentResult.issues);
+    if (overflow.length === 0 && root === document) {
+      const documentIssue = inspectDocumentOverflow(
         viewportWidth,
         overflowTolerance,
         ctx,
-        flaggedOverflows,
-        includeRefs,
-      ),
-    );
-    if (overflow.length === 0 && root === document) {
-      const documentIssue = inspectDocumentOverflow(viewportWidth, overflowTolerance, ctx);
+        excludedExtents,
+      );
       if (documentIssue) overflow.push(documentIssue);
     }
 
@@ -2745,6 +2907,7 @@ export function createLayoutEngine() {
       stacking,
       touchTargets,
       contrast,
+      ...(contentResult.omitted > 0 ? { omittedContentOverflows: contentResult.omitted } : {}),
       totalIssues:
         overflow.length +
         sticky.length +
@@ -2770,11 +2933,22 @@ export function createLayoutEngine() {
     const issues: OverflowIssue[] = [];
     const candidates: ContentOverflowCandidate[] = [];
     const boxElements: Element[] = [];
+    const excluded: ExcludedExtent[] = [];
+    const recordExcluded = (el: Element, hidden: boolean): void => {
+      if (viewportWidth <= 0) return;
+      const right = measureRightExtent(el, ctx);
+      if (right > viewportWidth + tolerance) excluded.push({ el, right, hidden });
+    };
 
     walkElements(root, maxDepth, (el) => {
       if (el === document.documentElement || el === document.body) return;
       const style = ctx.getStyle(el);
-      if (!style || !isVisibleElement(el, style, ctx)) return;
+      if (!style) return;
+      if (!isVisibleElement(el, style, ctx)) {
+        if (isInvisibleBox(el, style, ctx)) recordExcluded(el, true);
+        return;
+      }
+      if (isInvisibleBox(el, style, ctx)) recordExcluded(el, true);
       const issue = inspectOverflowForElement(
         el,
         style,
@@ -2790,21 +2964,22 @@ export function createLayoutEngine() {
       } else {
         collectContentOverflowCandidate(el, style, viewportWidth, tolerance, ctx, candidates);
       }
-    });
+    }, (ignoredEl) => recordExcluded(ignoredEl, false));
 
     issues.push(
       ...resolveContentOverflows(
         candidates,
         boxElements,
+        excluded,
         viewportWidth,
         tolerance,
         ctx,
         flaggedOverflows,
         true,
-      ),
+      ).issues,
     );
     if (issues.length === 0 && root === document) {
-      const documentIssue = inspectDocumentOverflow(viewportWidth, tolerance, ctx);
+      const documentIssue = inspectDocumentOverflow(viewportWidth, tolerance, ctx, excluded);
       if (documentIssue) issues.push(documentIssue);
     }
 
