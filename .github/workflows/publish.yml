@@ -1,9 +1,14 @@
 name: Publish to npm
 
 # Manual only: run it from the Actions tab after the release commit is on main (or on a
-# v<version> tag). Dry-run is the default. A real publish needs the NPM_TOKEN repository secret
-# and uses npm provenance. The verify job has no id-token and no secrets; only the publish job
-# gets them, and only after verify passed.
+# v<version> tag). Dry-run is the default. See RELEASING.md.
+#
+# Authentication: npm trusted publishing (OIDC). Configure it once on npmjs.com (package
+# Settings -> Trusted publishing: GitHub Actions, ytahirkose/layout-scan, publish.yml,
+# environment npm-publish); npm then needs no token and adds provenance automatically.
+# Fallback: if the NPM_TOKEN repository secret exists, npm uses it when OIDC is unavailable.
+# Delete that secret once trusted publishing works. The verify job has no id-token and no
+# secrets; only the publish job gets them, and only after verify passed.
 on:
   workflow_dispatch:
     inputs:
@@ -26,13 +31,14 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -76,24 +82,34 @@ jobs:
   publish:
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Must match the environment configured for the trusted publisher on npmjs.com; add required
+    # reviewers to it in the repository settings to gate every release.
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
-          cache: npm
+          # No dependency cache in the release job: a poisoned cache must not reach a publish.
+          package-manager-cache: false
+      - name: Require npm >= 11.5.1 (trusted publishing)
+        run: |
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);if(a<11||(a===11&&(b<5||(b===5&&c<1)))){console.error("npm "+process.argv[1]+" is too old for trusted publishing (need >= 11.5.1)");process.exit(1)}' "$(npm --version)"
       - run: npm ci
       # prepublishOnly re-runs typecheck, lint, unit tests and build on the exact tree it publishes.
       - name: Publish
         env:
           DRY_RUN: ${{ inputs.dry-run }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # --provenance is explicit so the token fallback also gets an attestation.
         run: |
           if [ "$DRY_RUN" = "true" ]; then
             npm publish --provenance --access public --dry-run
