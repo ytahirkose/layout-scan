@@ -58,11 +58,11 @@ Reports are always written to stdout (or `-o`/`--output <file>`), even when the 
 
 **Exit codes (v1.6):** `0` pass, `1` layout bugs (with `--baseline`: only NEW blocking findings), `2` the audit could not run — usage error, navigation failure, HTTP `>= 400` page, unreadable baseline, I/O error. Error pages (404/500, auth walls) are no longer audited as if they were the app; pass `--allow-http-errors` to audit them anyway.
 
-**Mobile emulation & warnings (v1.6):** viewports narrower than 768px are emulated as touch devices that honour `<meta name="viewport">`, with Playwright and with the Chrome fallback alike. A page without the tag lays out at 980px like on a real phone, and the CLI prints a `## WARNINGS` line (stderr for non-agent formats). A bare host such as `example.com/pricing` is treated as `https://example.com/pricing`.
+**Mobile emulation & warnings (v1.6):** viewports narrower than 768px are emulated as touch devices that honour `<meta name="viewport">`, with Playwright and with the Chrome fallback alike. A page without the tag lays out at 980px like on a real phone, and the CLI prints a `## WARNINGS` line (stderr for non-agent formats). URLs need an explicit scheme (`http://`, `https://` or `file://`); only `localhost`/`127.0.0.1` shortcuts such as `localhost:3000` get `http://` automatically. A bare name like `example.com` is rejected with a hint, never guessed (a file name must not turn into a DNS lookup).
 
 **Large pages (v1.6):** `--max-per-category <n>` limits how many findings per category the agent and PR-comment formats list (counts and the verdict still use every finding). `--format pr-comment` trims its diagnostics to stay under GitHub's comment size limit.
 
-**Baseline-aware formats (v1.6):** with `--baseline`, `--format pr-comment` adds a "New" column and judges the header by new findings, `--format github` downgrades known findings to `::notice`, `--format sarif` sets `baselineState`, and `--format json` adds a `baseline` block.
+**Baseline-aware formats (v1.6):** with `--baseline`, `--format pr-comment` adds a "New" column and judges the header by new findings, `--format github` downgrades known findings to `::notice`, `--format sarif` sets `baselineState`, and `--format json` keeps its usual shape (a single report for one viewport, the `{ url, passed, maxCls, reports }` wrapper otherwise) plus a top-level `baseline` key (`file`, `passed`, `newBlockingIssues`, `perViewport`). The top-level `passed` of the wrapper is still the plain verdict; the baseline verdict is `baseline.passed`.
 
 **Baseline gating (v1.5):** `--baseline <file> --update-baseline` writes the current JSON result (commit it); later runs with `--baseline <file>` compare per viewport and fail only on new overflow/sticky/stacking findings, on a CLS that both exceeds `--max-cls` and regressed by `>= 0.05`, and — with `--check-a11y` — on new touch-target/contrast findings. The agent output gains a `## BASELINE` section and stderr gets a one-line `Baseline PASS|FAIL` summary. Programmatic equivalent: `compareWithBaseline(parseBaselineReports(json), reports, { maxCls, failOn })`.
 
@@ -96,7 +96,7 @@ Cursor / VS Code / other MCP clients:
 
 **Screenshots (opt-in):** `audit_url({ url, screenshot: true })` adds an annotated PNG of the first failing viewport. It is refused above 1920x1920 px or 1.5 MB, and costs roughly `width*height/750` image tokens (about 1.4k for 1280x800), so the text report stays the default.
 
-Hardening: restrict targets with `layout-scan mcp --allowed-hosts localhost,127.0.0.1`. Since v1.6 every request to another host (redirect hops, iframes, subresources, `fetch`, WebSockets) is blocked before it is sent, and the final URL is still re-checked. `file://` needs `--allow-file-urls`, and `waitForClsMs` is capped at 30 s per call.
+Hardening: restrict targets with `layout-scan mcp --allowed-hosts localhost,127.0.0.1`. Since v1.6, all of the headless browser's traffic is routed through a loopback proxy that refuses unlisted hosts. That covers every frame including cross-site iframes, workers and service workers, `fetch`, WebSockets and every redirect hop. Entries may be `host` or `host:port`; wildcards are rejected. The final URL is still re-checked. SECURITY.md lists the exact coverage and limits. `file://` needs `--allow-file-urls`, and `waitForClsMs` is capped at 30 s per call.
 
 ---
 

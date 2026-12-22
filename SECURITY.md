@@ -26,8 +26,26 @@ Include the affected `layout-scan` version, reproduction steps, and potential im
 - **Protocols:** `layout-scan mcp` tools (`audit_url` and `get_layout_snapshot`) accept only `http://` and `https://` URLs by default. Non-HTTP protocols (e.g., `javascript:`, `data:`, `chrome://`) are rejected.
 - **Local `file://` URLs:** Disabled by default in the MCP server to prevent arbitrary local file reading through a headless browser. Opt in explicitly only for trusted workflows with `layout-scan mcp --allow-file-urls` (or `LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1`).
 - **Hostname Allowlist (SSRF mitigation):** By default, the MCP server permits any `http`/`https` host reachable from the host machine. When connecting untrusted prompts or agents, restrict target hosts with `layout-scan mcp --allowed-hosts localhost,127.0.0.1` (or `LAYOUT_SCAN_MCP_ALLOWED_HOSTS`). Passing `--allowed-hosts` with an empty or missing value fails closed at startup.
-- **Network-level allowlist (`1.6.0+`):** with `--allowed-hosts`, every request the page makes is intercepted (CDP `Fetch` domain) and requests to non-listed hosts are failed with `BlockedByClient` **before they are sent**: redirect hops, iframes, subresources and `fetch`/XHR. WebSocket handshakes are blocked by an in-page guard installed before page scripts run (best effort: it cannot cover out-of-process workers). Hosts are compared after WHATWG URL parsing, so `localhost@evil.com`, IDN (punycode) and numeric-IP spellings cannot impersonate an allowed host; `data:`, `blob:` and `about:` URLs are allowed, `file:` only with `--allow-file-urls`, every other scheme is blocked. Every paused request is answered (fail closed) even if the guard throws, so pages cannot hang the server.
-- **Redirects:** in addition, the URL each page finally landed on is re-checked after navigation (`1.5.0+`) and the report is discarded on a violation.
+- **Host allowlist enforcement (`1.6.0+`):** with `--allowed-hosts`, every audit launches the headless browser with all network traffic routed through a loopback egress proxy (`--proxy-server=127.0.0.1:<ephemeral>` plus `--proxy-bypass-list=<-loopback>`, so localhost traffic is proxied too). The proxy refuses any host, or any port for `host:port` entries, that is not listed. Because the proxy sits at the browser's network layer, this covers:
+  - the page and every frame, including site-isolated cross-site iframes;
+  - dedicated, shared and service workers;
+  - `fetch`/XHR, beacons, `EventSource`, images and other subresources;
+  - `ws:`/`wss:` WebSockets (tunnelled with `CONNECT`);
+  - every redirect hop.
+
+  On top of the proxy:
+  - **Page targets.** Requests are also intercepted with CDP `Fetch`, so a blocked navigation fails fast with `net::ERR_BLOCKED_BY_CLIENT`. `data:`, `blob:` and `about:` are allowed, `file:` only with `--allow-file-urls`, and other schemes are blocked. Every paused request is answered (fail closed), even if the guard throws.
+  - **DNS.** The browser resolves no host names itself (`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`). This stops DNS prefetch/preconnect lookups for other hosts; allowed hosts are resolved by the proxy.
+  - **WebRTC.** It may only use proxied connections (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`), so direct UDP to unlisted hosts is not possible.
+
+  Entries are compared after WHATWG URL parsing, so `localhost@evil.com`, IDN (punycode) and numeric-IP spellings cannot impersonate an allowed host. Wildcards such as `*.example.com` and URLs are rejected at startup.
+
+  **Limits.**
+  - An entry without a port allows every port on that host. For example, `127.0.0.1` also allows the browser's own DevTools port and any other local service; use `host:port` entries to narrow this.
+  - Listing two hosts lets pages on either host use the other.
+  - The same switches are applied when Playwright is installed. That path is covered by unit tests, but the real-browser e2e suite exercises only the Chrome/Edge fallback.
+  - The allowlist governs the browser only, not other processes on the machine.
+- **Redirects:** in addition, the URL each page finally landed on is re-checked after navigation (`1.5.0+`), and the report is discarded on a violation.
 - **Resource limits:** MCP `waitForClsMs` is capped at `30000` ms per call (`1.5.0+`; CLI `--wait-cls` at `120000`), viewports are limited to `100`–`10000` px, and `ignore` accepts at most 50 selectors (syntax-checked before a browser starts), so a single tool call cannot hang the stdio server. Tool text output is capped at 60,000 characters and the opt-in `screenshot` at 1920×1920 px / 1.5 MB.
 - **HTTP error pages (`1.6.0+`):** a main document answering `>= 400` fails the call instead of being audited.
 
@@ -41,7 +59,7 @@ Include the affected `layout-scan` version, reproduction steps, and potential im
 - `formatGitHubPrComment` validates `screenshotUrl` to `http://`/`https://` (encoding parentheses and angle brackets), strips newlines/backticks from inline metadata, and sizes fenced code blocks dynamically to prevent triple-backtick breakout from attacker-controlled selectors or URLs.
 - `formatSarif` keeps `%SRCROOT%`-relative URIs confined to `srcRoot` by rejecting `..` path traversal segments.
 
-- **Page-controlled text (`1.6.0+`):** React component names, file names and line numbers read from the page are type-checked, length-limited and stripped of control/line-separator characters before they reach agent text, snapshots, SARIF, GitHub annotations or PR comments, so a hostile page cannot forge `::error` workflow commands or inject extra lines into an agent's context. MCP error messages carry only the first line of a browser exception.
+- **Page-controlled text (`1.6.0+`):** the audit runs in the page's own JavaScript world, and the page can replace globals such as `CSS.escape`. So the Node side re-sanitizes every string of every report returned by the browser. It strips C0/C1 control characters (including TAB, CR/LF, ESC/ANSI/OSC sequences and BEL), U+2028/U+2029, and bidi override/isolate characters. The text formatters (agent, snapshot, GitHub annotations, PR comment) strip them again, so reports from other sources are covered too. React component names, file names and line numbers are additionally type-checked and length-limited. A hostile page therefore cannot forge `::error` workflow commands, inject extra lines into an agent's context, or send terminal escape sequences to a developer's terminal or CI log. MCP error messages carry only the first line of a browser exception.
 - `get_ci_guard` embeds the target URL with `JSON.stringify` after validating it as an http(s)/file URL, so generated test code cannot be broken out of.
 
 ### 4. Browser Evaluation Engine

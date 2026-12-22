@@ -15,14 +15,26 @@ Each item below changes a default. The opt-out, where one exists, is listed with
 - **HTTP error pages fail the audit.** A main document with status `>= 400` (404/500 pages, auth walls) is no longer audited as if it were the app. It now fails with exit `2`. Opt out with `--allow-http-errors`, MCP `allowHttpErrors: true` or `AuditUrlOptions.allowHttpErrors`.
 - **Playwright now emulates mobile like the Chrome fallback.** Viewports narrower than 768px use `isMobile`, `hasTouch` and DPR 1, so `<meta name="viewport">` is honoured. The verdict no longer depends on whether Playwright is installed. Pages without the meta tag now lay out at 980px on mobile, as on real phones, and produce a warning (see Added).
 - **New overflow findings.** Text or content that sticks out of a box that itself fits is now reported with `kind: 'content'`. Examples are long URLs, unbreakable words and `<pre>`/`<code>`/`<table>` without `overflow-x: auto`. A horizontally scrolling page with no element to blame is reported as `kind: 'document'` on `html`. Both can newly fail pages that passed under 1.5. Use `ignoreSelectors` / `data-layout-scan-ignore` for intentional cases.
+  - Ignored subtrees (`data-layout-scan-ignore`, `--ignore`, `ignoreSelectors`) and invisible descendants (`visibility: hidden`, `opacity: 0`, visually-hidden clipping) never make their ancestors a `content` finding.
+  - Right-to-left boxes are measured towards the left edge. Vertical writing modes are skipped rather than guessed.
+  - When an invisible element is what makes the page scroll (e.g. a `visibility: hidden` submenu at `left: 100%`), the `document` finding names that element.
+  - At most 100 `content` findings are listed per scan.
 - **Contrast on dark pages.** Pages that opt into a dark color scheme are now measured against the browser's dark canvas instead of white. Such pages declare it via `color-scheme: dark` or `<meta name="color-scheme" content="dark">`, or via `light dark` when the user prefers dark. Light text on these pages is no longer a false failure.
 - **Bounded output for agents.** MCP `audit_url` lists at most 25 findings per category (`maxPerCategory`) and caps its text at 60,000 characters. `--format pr-comment` trims the diagnostics block to stay under GitHub's comment limit (`maxChars`, default 60,000; the summary table is always kept). The `expectNoLayoutBugs` error message lists at most 25 per category. Counts and the pass/fail verdict always use every finding. The CLI `agent` format stays unlimited unless you pass `--max-per-category <n>`.
-- **Sourcemaps are no longer published.** The tarball shrank from 566.9 kB to 261.5 kB packed (2.5 MB to 1.1 MB unpacked).
+- **Sourcemaps are no longer published.** The tarball shrank from 566.9 kB to 274.6 kB packed (2.5 MB to 1.1 MB unpacked).
 
 ### Security
-- **Page-controlled React debug data is sanitized** before it reaches output: component names, file names and line numbers in the agent text, snapshot, SARIF, GitHub annotations and PR comment. A hostile page could previously inject newlines and forge `::error` workflow commands or extra agent instructions. Control and line-separator characters are collapsed, and lengths and line numbers are validated.
+- **Page-controlled strings are sanitized on the Node side.** The audit runs in the page's own JavaScript world, so a page can replace `CSS.escape` or inject text through its React debug data. A hostile page could previously inject newlines and forge `::error` workflow commands or extra agent instructions. It could also send ANSI/OSC escape sequences to terminals and CI logs.
+  - Every string of every report returned by the browser is now stripped of C0/C1 control characters (including ESC, BEL and TAB), U+2028/U+2029 and bidi overrides.
+  - The agent, snapshot, GitHub-annotation and PR-comment formatters strip them again.
+  - React component names, file names and line numbers are also type-checked and length-limited.
 - **`get_ci_guard` code generation** now emits `targetUrl` with `JSON.stringify` and validates it as an http(s)/file URL. A crafted URL can no longer break out of the generated Playwright test (quotes, backticks, `${}`, `</script>`, newlines).
-- **`--allowed-hosts` is now enforced at the network level.** Every request the page makes to another host is blocked before it is sent, through CDP `Fetch` interception. That covers redirect hops, iframes, subresources and `fetch`, plus WebSockets via an in-page guard. Hosts are compared after WHATWG URL parsing, so `user@host`, IDN and numeric-IP spellings cannot spoof an allowed host. Every paused request is answered, even if the guard throws. Previously only the first and final URLs were checked.
+- **`--allowed-hosts` is now enforced for the whole headless browser.** Previously only the first and final URLs were checked. Now all browser traffic goes through a loopback egress proxy that refuses hosts that are not listed. That covers every frame (including site-isolated cross-site iframes), dedicated/shared/service workers, `fetch`, beacons, `EventSource`, WebSockets and every redirect hop.
+  - Page requests are also failed early via CDP `Fetch` interception, and every paused request is answered, even if the guard throws.
+  - The browser no longer resolves host names itself, and WebRTC is limited to proxied connections.
+  - Hosts are compared after WHATWG URL parsing, so `user@host`, IDN and numeric-IP spellings cannot spoof an allowed host.
+  - Entries may be `host` or `host:port`. Wildcards (`*.example.com`) and URLs are rejected at startup instead of silently never matching.
+  - SECURITY.md lists the exact coverage and limits. In particular, an entry without a port allows every port on that host.
 
 ### Added
 - **MCP 2025-11-25** protocol negotiation (2025-06-18, 2025-03-26 and 2024-11-05 are still accepted).
@@ -33,12 +45,13 @@ Each item below changes a default. The opt-out, where one exists, is listed with
   - With `--baseline`, `--format pr-comment` shows a "New" column and the baseline verdict.
   - `--format github` downgrades known findings to `notice`.
   - `--format sarif` sets `baselineState: new | unchanged`.
-  - `--format json` adds a `baseline` block (`passed`, `newBlockingIssues`, `perViewport`).
+  - `--format json` keeps exactly the shape it has without `--baseline`: a single report for one viewport, otherwise the `{ url, passed, maxCls, reports }` wrapper. It adds a top-level `baseline` key (`file`, `passed`, `newBlockingIssues`, `perViewport`). `passed` keeps its plain meaning.
   - API: `formatSarif(reports, { baseline })`, `formatGitHubAnnotations(reports, { baseline })`, `formatGitHubPrComment(report, { baseline, maxPerCategory, maxChars })`, and `BaselineVerdict.perViewport`.
 - `formatForAgent(report, { maxPerCategory })` (`FormatForAgentOptions`) and CLI `--max-per-category <n>`.
 - `OverflowIssue.kind?: 'box' | 'content' | 'document'` (absent means `'box'`).
+- `LayoutReport.omittedContentOverflows?: number`. A scan lists at most 100 `kind: 'content'` findings, the largest first. The rest are counted here and shown as an "N more" line in agent and snapshot output.
 - `observeLayoutShifts(onShift, { ignoreSelectors })` (`ObserveLayoutShiftsOptions`).
-- CLI: `check --help` / `check -h`; `-o` is documented as the alias of `--output`; bare hostnames (`example.com/pricing`) default to `https://`.
+- CLI: `check --help` / `check -h`, and `-o` is documented as the alias of `--output`. A scheme-less argument such as `example.com` or `index.html` is still rejected, but the error now suggests `https://…` or `file:///…`. It is never guessed, so a file name cannot turn into a DNS lookup.
 - MCP registry metadata: `mcpName` in package.json and `server.json` in the package.
 - `typesVersions`, so `layout-scan/playwright` types resolve under `moduleResolution: node10`.
 
@@ -46,7 +59,8 @@ Each item below changes a default. The opt-out, where one exists, is listed with
 - **Selector building on large pages**: sibling statistics are now computed once per parent per scan instead of once per element. A list with 1,500 siblings took about 130 s in the regression test before the fix. Real Chrome audits of a 3,000-node fixture dropped from 8.9 s to 1.6 s.
 - **Live CLS** (`startLayoutScan`) now honours `ignoreSelectors`. History is capped at 200 entries with an incremental session-window score, and the HUD draws only the last 20 shifts, so long dev sessions no longer slow down.
 - **CDP evaluate timeout** now scales with `waitForClsMs`. Long `--wait-cls` values previously timed out at 30 s. `--wait-cls` is capped at 120,000 ms.
-- Malformed `--ignore` / MCP `ignore` selectors are rejected before a browser starts. MCP errors carry only the first line of browser exceptions.
+- Malformed `--ignore` / MCP `ignore` selectors are rejected before a browser starts by a quote-aware tokenizer, so `[style*="a;b"]` stays valid. The browser remains the final authority and reports anything else in one line. MCP errors carry only the first line of browser exceptions.
+- A left-to-right element parked entirely past the left edge (`left: -9999px` skip links, off-screen screen-reader text) is no longer reported as overflow: it neither shows nor makes the page scroll.
 - The type declaration build (`tsup --dts`) no longer fails on internal engine types.
 
 ### Changed

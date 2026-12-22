@@ -112,7 +112,7 @@ Safeguards:
 
 ### 3. Horizontal Overflow Radar
 - `window.scrollX`-aware, checks `<html>` `overflow-x: hidden|clip`, skips `position: fixed` false clipping by ordinary non-containing-block ancestors, deduplicates ancestor/descendant spam, emits `host >>> inner` selectors across open shadow roots.
-- v1.6 `kind` field: `'box'` (default; the element box exceeds the viewport), `'content'` (the box fits but its text/children do not: long URLs or words, `pre`/`code`/`table` without `overflow-x: auto`; fix with `overflow-wrap: anywhere` or `overflow-x: auto`), `'document'` (the page scrolls horizontally but no element can be blamed; selector `html`).
+- v1.6 `kind` field: `'box'` (default; the element box exceeds the viewport), `'content'` (the box fits but its text/children do not: long URLs or words, `pre`/`code`/`table` without `overflow-x: auto`; fix with `overflow-wrap: anywhere` or `overflow-x: auto`), `'document'` (the page scrolls horizontally; selector `html` when no element can be blamed, or the invisible `visibility: hidden` / `opacity: 0` element that widens the page). Ignored subtrees and invisible descendants never make an ancestor a `content` finding; right-to-left boxes are measured to the left edge (`direction: 'left'`), vertical writing modes are skipped. At most 100 `content` findings per scan (largest first); the rest are counted in `LayoutReport.omittedContentOverflows`. Elements parked entirely past the left edge in LTR pages (`left: -9999px` skip links) are not reported.
 
 ### 4. Touch Target Size (WCAG 2.2 SC 2.5.8)
 - Checks visible, enabled, non-`aria-hidden` elements matching `button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])`.
@@ -141,11 +141,11 @@ Safeguards:
 npx layout-scan check <url> [--mobile] [--desktop] [--viewport <WxH>[,<WxH>]] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] \
   [--ignore <selector>]... [--baseline <file> [--update-baseline]] [--format agent|json|pr-comment|sarif|github] \
   [-o|--output <file>] [--max-per-category <n>] [--allow-http-errors] [--screenshot <path>] [--screenshot-url <url>]
-npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
+npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <host|host:port,...>]
 npx layout-scan --snippet | --ci | --agent-prompt | --bookmarklet | --version | --help
 ```
 
-Exit codes: `0` pass; `1` layout bugs (with `--baseline`: only NEW blocking bugs); `2` the audit could not run — usage error, navigation failure, HTTP `>= 400` page (opt out with `--allow-http-errors`), unreadable baseline or I/O error (message on stderr). Reports always go to stdout (or `-o`/`--output`). `check --help` prints help; a bare host such as `example.com` means `https://`. Mobile viewports (`< 768px`) are emulated as touch devices that honour `<meta name="viewport">`; pages without it get a `## WARNINGS` line because phones lay them out at 980px.
+Exit codes: `0` pass; `1` layout bugs (with `--baseline`: only NEW blocking bugs); `2` the audit could not run — usage error, navigation failure, HTTP `>= 400` page (opt out with `--allow-http-errors`), unreadable baseline or I/O error (message on stderr). Reports always go to stdout (or `-o`/`--output`). `check --help` prints help. URLs need a scheme: `localhost:3000` / `127.0.0.1:3000` get `http://`, a bare `example.com` is rejected with a hint (never guessed). `--format json` keeps its shape with or without `--baseline` and adds a top-level `baseline` key. Mobile viewports (`< 768px`) are emulated as touch devices that honour `<meta name="viewport">`; pages without it get a `## WARNINGS` line because phones lay them out at 980px.
 
 Baseline workflow (v1.5):
 ```bash
@@ -161,6 +161,6 @@ Zero-dependency stdio JSON-RPC 2.0 server (`10 MiB` max line guard, protocol `20
 
 `audit_url` and `get_layout_snapshot` declare an `outputSchema` and return `structuredContent` next to the text: `{ url, passed, maxCls, viewports: [{ viewport, pageUrl, clsTotal, blockingIssues, counts: { total, overflow, sticky, stacking, cls, touchTargets, contrast } }], warnings }`. `audit_url` text is capped at 25 findings per category and 60,000 characters. `screenshot: true` adds an annotated PNG `image` block (first failing viewport), refused above 1920x1920 px or 1.5 MB; it costs roughly `width*height/750` image tokens (about 1.4k for 1280x800), so request it only when the text is not enough.
 
-Both URL tools restrict URLs to `http://`/`https://` by default; `file://` requires `--allow-file-urls`. With `--allowed-hosts <h1,h2>`, every request the page makes to another host (redirect hops, iframes, subresources, `fetch`, WebSockets) is blocked before it is sent, and the final URL is re-checked. All tools carry MCP `annotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`).
+Both URL tools restrict URLs to `http://`/`https://` by default; `file://` requires `--allow-file-urls`. With `--allowed-hosts <host|host:port,...>`, all headless-browser traffic (every frame incl. cross-site iframes, dedicated/shared/service workers, `fetch`, WebSockets, every redirect hop) goes through a loopback proxy that refuses hosts — and ports, for `host:port` entries — that are not listed; see SECURITY.md for exactly what is and is not covered. The final URL is re-checked too. Wildcard entries are rejected at startup. All tools carry MCP `annotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`).
 
 Install: `claude mcp add layout-scan -- npx -y layout-scan mcp --allowed-hosts localhost,127.0.0.1`, or for Cursor / VS Code / other clients: `{ "mcpServers": { "layout-scan": { "command": "npx", "args": ["-y", "layout-scan", "mcp", "--allowed-hosts", "localhost,127.0.0.1"] } } }`. Registry name: `io.github.ytahirkose/layout-scan`.
