@@ -1709,6 +1709,7 @@ export async function runCliAsync(
               maxCls: result.maxCls,
               ...(parsed.checkA11y ? { failOn: { touchTargets: true, contrast: true } } : {}),
               ...(comparison ? { baseline: comparison } : {}),
+              ...(parsed.updateBaseline ? { baselineUpdated: true } : {}),
               ...(parsed.maxPerCategory !== undefined ? { maxPerCategory: parsed.maxPerCategory } : {}),
               screenshotUrl: parsed.screenshotUrl,
               screenshotArtifactName:

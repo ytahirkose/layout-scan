@@ -48,6 +48,7 @@ Each item below changes a default. The opt-out, where one exists, is listed with
 - **Viewport-meta warning**: `AuditUrlResult.warnings`, printed as `## WARNINGS` in agent output and on stderr for other formats. It flags mobile audits where the page ignored the requested width.
 - **Baseline-aware output formats**:
   - With `--baseline`, `--format pr-comment` shows a "New" column and the baseline verdict.
+  - With `--update-baseline`, `--format pr-comment` reads "✅ layout-scan Baseline updated" and marks viewports with findings "📝 Recorded"; it no longer says "Failed" while exiting 0. The library option is `GitHubPrCommentOptions.baselineUpdated`.
   - `--format github` downgrades known findings to `notice`.
   - `--format sarif` sets `baselineState: new | unchanged`.
   - `--format json` keeps exactly the shape it has without `--baseline`: a single report for one viewport, otherwise the `{ url, passed, maxCls, reports }` wrapper. It adds a top-level `baseline` key (`file`, `passed`, `newBlockingIssues`, `perViewport`). `passed` keeps its plain meaning.
@@ -73,7 +74,7 @@ Each item below changes a default. The opt-out, where one exists, is listed with
   - Added a real-browser end-to-end job (`npm run test:e2e`: offline fixtures; it skips locally when no Chrome/Edge is found).
   - Added a Node 18 smoke job, which checks the built package, `--help` and MCP `tools/list`, to back `engines: >=18`.
   - Added publint and attw checks.
-  - Added a manual-only (`workflow_dispatch`) provenance publish workflow, which defaults to a dry run.
+  - Added a manual-only (`workflow_dispatch`) provenance publish workflow, which defaults to a dry run. A `verify` job (no id-token, no secrets) runs every check. Then a `publish` job, the only one with `id-token: write` and `NPM_TOKEN`, publishes. A real publish runs only from `main` or a `v<version>` tag. It fails if the `version` input or tag differs from package.json, or if that version is already on npm. Actions are pinned by commit SHA.
 - Tests read the package version from package.json.
 
 ## [1.5.0] - 2026-12-21

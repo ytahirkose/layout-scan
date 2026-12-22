@@ -4,6 +4,7 @@ import {
   formatAgentSnapshot,
   formatForAgent,
   formatGitHubAnnotations,
+  formatGitHubPrComment,
   formatSarif,
   scanLayout,
   stopLayoutScan,
@@ -588,6 +589,33 @@ describe('v1.6.0 baseline-aware output formats (B4)', () => {
     });
     const plainJson = JSON.parse(plain.output) as Record<string, unknown>;
     expect(Object.keys(json).filter((k) => k !== 'baseline').sort()).toEqual(Object.keys(plainJson).sort());
+  });
+
+  it('--update-baseline --format pr-comment says "Baseline updated", never "Failed", and exits 0', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-bl-up-'));
+    const file = path.join(dir, 'baseline.json');
+    const report = makeReport(['#old']);
+    try {
+      const res = await runCliAsync(
+        ['check', 'http://localhost:3000', '--baseline', file, '--update-baseline', '--format', 'pr-comment'],
+        { auditUrl: async () => ({ url: 'http://localhost:3000/', passed: false, maxCls: 0.1, reports: [report] }) },
+      );
+      expect(res.exitCode).toBe(0);
+      expect(res.output).toContain('## ✅ layout-scan Baseline updated');
+      expect(res.output).not.toContain('Failed');
+      expect(res.output).not.toContain('❌');
+      expect(res.output).toContain('**Baseline:** updated; 1 current blocking issue recorded as known');
+      expect(res.output).toContain('📝 Recorded');
+      expect(fs.existsSync(file)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    // Library option directly; without it the header is unchanged.
+    expect(formatGitHubPrComment(makeReport(['#a']), { baselineUpdated: true })).toContain('Baseline updated');
+    expect(formatGitHubPrComment(makeReport(['#a']))).toContain('## ❌ layout-scan Failed');
   });
 
   it('formatters are unchanged without a baseline', () => {

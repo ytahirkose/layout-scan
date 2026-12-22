@@ -47,6 +47,13 @@ export interface GitHubPrCommentOptions {
    * `New` column is added. Since `1.6.0`.
    */
   baseline?: BaselineVerdict;
+  /**
+   * The run wrote a new baseline (`--update-baseline`) instead of gating. The header reads
+   * "Baseline updated" (never "Failed") and viewports with blocking findings are marked
+   * "Recorded", because those findings are now the known baseline. Ignored when `baseline` is set.
+   * Since `1.6.0`.
+   */
+  baselineUpdated?: boolean;
 }
 
 const DEFAULT_MAX_COMMENT_CHARS = 60_000;
@@ -120,6 +127,7 @@ export function formatGitHubPrComment(
 
   const targetUrl = sanitizeInlineCode(options.url ?? '') || sanitizeInlineCode(reportList[0]?.url ?? '');
   const baseline = options.baseline;
+  const baselineUpdated = !baseline && options.baselineUpdated === true;
   const baselineEntryFor = (report: LayoutReport, index: number) => {
     const viewport = `${report.viewport.width}x${report.viewport.height}`;
     const byIndex = baseline?.perViewport?.[index];
@@ -129,7 +137,9 @@ export function formatGitHubPrComment(
   };
   const anyFailed = baseline
     ? !baseline.passed
-    : reportList.some((report) => isReportFailed(report, maxCls, failOn));
+    : baselineUpdated
+      ? false
+      : reportList.some((report) => isReportFailed(report, maxCls, failOn));
   // Count only findings that fail the gate; sub-threshold CLS shifts, latent stacking traps,
   // and opt-in a11y findings are reported separately as informational.
   const totalIssues = reportList.reduce(
@@ -141,7 +151,11 @@ export function formatGitHubPrComment(
       sum + Math.max(0, report.totalIssues - countBlockingIssues(report, { maxCls, failOn })),
     0,
   );
-  const statusHeader = anyFailed ? `## ❌ ${title} Failed` : `## ✅ ${title} Passed`;
+  const statusHeader = anyFailed
+    ? `## ❌ ${title} Failed`
+    : baselineUpdated
+      ? `## ✅ ${title} Baseline updated`
+      : `## ✅ ${title} Passed`;
 
   const lines: string[] = [statusHeader];
 
@@ -156,6 +170,10 @@ export function formatGitHubPrComment(
   if (baseline) {
     metaParts.push(
       `**Baseline:** ${plural(baseline.newBlockingIssues, 'new blocking issue')} (known findings are tolerated)`,
+    );
+  } else if (baselineUpdated) {
+    metaParts.push(
+      `**Baseline:** updated; ${plural(totalIssues, 'current blocking issue')} recorded as known`,
     );
   }
   lines.push('', metaParts.join(' · '));
@@ -189,7 +207,7 @@ export function formatGitHubPrComment(
       ? (entry?.newBlockingIssues ?? 0) > 0
       : isReportFailed(report, maxCls, failOn);
     const viewportLabel = `${report.viewport.width}x${report.viewport.height}`;
-    const statusLabel = failed ? '❌ Fail' : '✅ Pass';
+    const statusLabel = failed ? (baselineUpdated ? '📝 Recorded' : '❌ Fail') : '✅ Pass';
     const newCell = baseline ? ` ${entry?.newBlockingIssues ?? 0} |` : '';
     if (showA11yColumns) {
       lines.push(

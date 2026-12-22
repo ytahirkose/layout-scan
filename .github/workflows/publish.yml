@@ -1,10 +1,16 @@
 name: Publish to npm
 
-# Manual only: run it from the Actions tab after the release commit is on main.
-# Publishes with npm provenance (requires the NPM_TOKEN repository secret).
+# Manual only: run it from the Actions tab after the release commit is on main (or on a
+# v<version> tag). Dry-run is the default. A real publish needs the NPM_TOKEN repository secret
+# and uses npm provenance. The verify job has no id-token and no secrets; only the publish job
+# gets them, and only after verify passed.
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: 'Version to publish; must equal package.json "version" (and the tag, if run from a v* tag)'
+        type: string
+        required: true
       dry-run:
         description: 'Run npm publish --dry-run only'
         type: boolean
@@ -12,18 +18,51 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
           cache: npm
+      - name: Check ref, version input, tag and server.json
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          GIT_REF: ${{ github.ref }}
+        run: |
+          node -e '
+            const p = require("./package.json"), s = require("./server.json");
+            const { INPUT_VERSION: v, DRY_RUN: dry, GIT_REF: ref } = process.env;
+            const fail = (m) => { console.error(m); process.exit(1); };
+            if (v !== p.version) fail(`version input "${v}" != package.json version "${p.version}"`);
+            const isTag = ref.startsWith("refs/tags/");
+            if (isTag && ref !== `refs/tags/v${p.version}`) fail(`tag ${ref} != refs/tags/v${p.version}`);
+            if (dry !== "true" && ref !== "refs/heads/main" && !isTag)
+              fail(`a real publish runs only from refs/heads/main or a v* tag, not ${ref}`);
+            if (s.version !== p.version || s.packages[0].version !== p.version || s.name !== p.mcpName)
+              fail("server.json out of sync with package.json");
+          '
+      - name: Check the version is not on npm yet
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          if out="$(npm view "${name}@${INPUT_VERSION}" version 2>/dev/null)" && [ -n "$out" ]; then
+            echo "::error::${name}@${INPUT_VERSION} is already published"
+            exit 1
+          fi
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
@@ -32,9 +71,32 @@ jobs:
       - run: npm run test:e2e
         env:
           LAYOUT_SCAN_E2E: '1'
-      - name: Check server.json matches package.json
-        run: |
-          node -e "const p=require('./package.json'),s=require('./server.json');if(s.version!==p.version||s.packages[0].version!==p.version||s.name!==p.mcpName){console.error('server.json out of sync');process.exit(1)}"
-      - run: npm publish --provenance --access public ${{ inputs.dry-run && '--dry-run' || '' }}
+      - run: npm pack --dry-run
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+      - run: npm ci
+      # prepublishOnly re-runs typecheck, lint, unit tests and build on the exact tree it publishes.
+      - name: Publish
         env:
+          DRY_RUN: ${{ inputs.dry-run }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --provenance --access public --dry-run
+          else
+            npm publish --provenance --access public
+          fi
