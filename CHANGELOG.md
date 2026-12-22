@@ -21,7 +21,7 @@ Each item below changes a default. The opt-out, where one exists, is listed with
   - At most 100 `content` findings are listed per scan.
 - **Contrast on dark pages.** Pages that opt into a dark color scheme are now measured against the browser's dark canvas instead of white. Such pages declare it via `color-scheme: dark` or `<meta name="color-scheme" content="dark">`, or via `light dark` when the user prefers dark. Light text on these pages is no longer a false failure.
 - **Bounded output for agents.** MCP `audit_url` lists at most 25 findings per category (`maxPerCategory`) and caps its text at 60,000 characters. `--format pr-comment` trims the diagnostics block to stay under GitHub's comment limit (`maxChars`, default 60,000; the summary table is always kept). The `expectNoLayoutBugs` error message lists at most 25 per category. Counts and the pass/fail verdict always use every finding. The CLI `agent` format stays unlimited unless you pass `--max-per-category <n>`.
-- **Sourcemaps are no longer published.** The tarball shrank from 566.9 kB to 274.6 kB packed (2.5 MB to 1.1 MB unpacked).
+- **Sourcemaps are no longer published.** The tarball shrank from 566.9 kB to 276.9 kB packed (2.5 MB to 1.1 MB unpacked).
 
 ### Security
 - **Page-controlled strings are sanitized on the Node side.** The audit runs in the page's own JavaScript world, so a page can replace `CSS.escape` or inject text through its React debug data. A hostile page could previously inject newlines and forge `::error` workflow commands or extra agent instructions. It could also send ANSI/OSC escape sequences to terminals and CI logs.
@@ -31,7 +31,12 @@ Each item below changes a default. The opt-out, where one exists, is listed with
 - **`get_ci_guard` code generation** now emits `targetUrl` with `JSON.stringify` and validates it as an http(s)/file URL. A crafted URL can no longer break out of the generated Playwright test (quotes, backticks, `${}`, `</script>`, newlines).
 - **`--allowed-hosts` is now enforced for the whole headless browser.** Previously only the first and final URLs were checked. Now all browser traffic goes through a loopback egress proxy that refuses hosts that are not listed. That covers every frame (including site-isolated cross-site iframes), dedicated/shared/service workers, `fetch`, beacons, `EventSource`, WebSockets and every redirect hop.
   - Page requests are also failed early via CDP `Fetch` interception, and every paused request is answered, even if the guard throws.
-  - The browser no longer resolves host names itself, and WebRTC is limited to proxied connections.
+  - The browser no longer resolves host names itself, and WebRTC is limited to proxied connections, so it sends no STUN/TURN over UDP.
+  - Upstream connections are private and closed with the browser side, so streaming responses cannot keep the process alive.
+  - Refused requests appear as a warning (count and `host:port`).
+  - `localhost` and `*.localhost` resolve to loopback on every OS.
+  - The allowlist is name-based: see SECURITY.md.
+- `layout-scan mcp` exits once stdin closes and every queued request has been answered. `startMcpStdioServer()` now returns a promise for that moment; it used to return `void`.
   - Hosts are compared after WHATWG URL parsing, so `user@host`, IDN and numeric-IP spellings cannot spoof an allowed host.
   - Entries may be `host` or `host:port`. Wildcards (`*.example.com`) and URLs are rejected at startup instead of silently never matching.
   - SECURITY.md lists the exact coverage and limits. In particular, an entry without a port allows every port on that host.

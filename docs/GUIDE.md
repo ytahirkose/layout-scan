@@ -96,7 +96,7 @@ Cursor / VS Code / other MCP clients:
 
 **Screenshots (opt-in):** `audit_url({ url, screenshot: true })` adds an annotated PNG of the first failing viewport. It is refused above 1920x1920 px or 1.5 MB, and costs roughly `width*height/750` image tokens (about 1.4k for 1280x800), so the text report stays the default.
 
-Hardening: restrict targets with `layout-scan mcp --allowed-hosts localhost,127.0.0.1`. Since v1.6, all of the headless browser's traffic is routed through a loopback proxy that refuses unlisted hosts. That covers every frame including cross-site iframes, workers and service workers, `fetch`, WebSockets and every redirect hop. Entries may be `host` or `host:port`; wildcards are rejected. The final URL is still re-checked. SECURITY.md lists the exact coverage and limits. `file://` needs `--allow-file-urls`, and `waitForClsMs` is capped at 30 s per call.
+Hardening: restrict targets with `layout-scan mcp --allowed-hosts localhost,127.0.0.1`. Since v1.6, all of the headless browser's traffic is routed through a loopback proxy that refuses unlisted hosts. That covers every frame including cross-site iframes, workers and service workers, `fetch`, WebSockets and every redirect hop. Entries may be `host` or `host:port`; wildcards are rejected. The final URL is still re-checked. Refused requests are listed in `warnings`, and the allowlist is name-based. SECURITY.md lists the exact coverage and limits. `file://` needs `--allow-file-urls`, and `waitForClsMs` is capped at 30 s per call.
 
 ---
 

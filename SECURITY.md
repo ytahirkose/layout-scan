@@ -35,12 +35,15 @@ Include the affected `layout-scan` version, reproduction steps, and potential im
 
   On top of the proxy:
   - **Page targets.** Requests are also intercepted with CDP `Fetch`, so a blocked navigation fails fast with `net::ERR_BLOCKED_BY_CLIENT`. `data:`, `blob:` and `about:` are allowed, `file:` only with `--allow-file-urls`, and other schemes are blocked. Every paused request is answered (fail closed), even if the guard throws.
-  - **DNS.** The browser resolves no host names itself (`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`). This stops DNS prefetch/preconnect lookups for other hosts; allowed hosts are resolved by the proxy.
-  - **WebRTC.** It may only use proxied connections (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`), so direct UDP to unlisted hosts is not possible.
+  - **DNS.** The browser resolves no host names itself (`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`). This stops DNS prefetch/preconnect lookups for other hosts. Allowed hosts are resolved by the proxy with the OS resolver; `localhost` and `*.localhost` always map to loopback (`127.0.0.1`, then `::1`), as in Chrome. IPv4/IPv6 fallback uses happy-eyeballs.
+  - **WebRTC.** It may only use proxied connections (`--webrtc-ip-handling-policy=disable_non_proxied_udp`). STUN/TURN over UDP to any IP:port is therefore not sent; the e2e suite checks this with a UDP listener. TURN over TCP goes through the proxy and is subject to the allowlist. QUIC/HTTP3 and WebTransport are not used for proxied traffic.
+  - **Lifetime.** Each upstream connection is private (no shared keep-alive pool). It is closed when the browser side closes, idle tunnels close after 120 s, and every socket is destroyed when the audit ends, so streaming responses (EventSource, HMR) cannot keep the process or the MCP server alive. Hop-by-hop headers are stripped (RFC 9110), and `Host` is always the checked destination.
+  - **Visibility.** Refused requests are reported as a warning in the result: a count plus the first few `host:port` values, never paths.
 
   Entries are compared after WHATWG URL parsing, so `localhost@evil.com`, IDN (punycode) and numeric-IP spellings cannot impersonate an allowed host. Wildcards such as `*.example.com` and URLs are rejected at startup.
 
   **Limits.**
+  - **Name-based.** Entries match host names (or IP literals) as written in the URL. The address an allowed name resolves to is neither pinned nor filtered, so an allowed name that resolves to `127.0.0.1`, `169.254.169.254` or an internal address is reached (DNS rebinding included). List IP addresses instead of names to restrict by address.
   - An entry without a port allows every port on that host. For example, `127.0.0.1` also allows the browser's own DevTools port and any other local service; use `host:port` entries to narrow this.
   - Listing two hosts lets pages on either host use the other.
   - The same switches are applied when Playwright is installed. That path is covered by unit tests, but the real-browser e2e suite exercises only the Chrome/Edge fallback.
