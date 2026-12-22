@@ -1,9 +1,13 @@
 import type { ReactSourceInfo } from '../types';
 
 // Control characters that can forge lines or terminal output: C0 (incl. TAB, CR, LF, ESC), DEL,
-// C1 (incl. CSI/OSC), U+2028/U+2029 line separators, and bidi overrides/isolates ("Trojan Source").
+// C1 (incl. CSI/OSC), U+2028/U+2029 line separators, and bidi marks/overrides/isolates
+// ("Trojan Source", incl. U+061C ALM). Also invisible characters that can hide text from a
+// human reviewer while a model still reads it: Unicode tag characters U+E0000–U+E007F ("ASCII
+// smuggling"), U+200B, U+2060–U+2064, U+FEFF and the interlinear annotation marks U+FFF9–U+FFFB.
+// ZWNJ/ZWJ (U+200C/U+200D) are kept: several scripts and emoji sequences need them.
 // eslint-disable-next-line no-control-regex
-const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2028\u2029\u2066-\u2069]+/g;
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2028\u2029\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
 
 /**
  * Collapses control characters (incl. CR/LF) into single spaces so a page-controlled string
@@ -44,7 +48,7 @@ export function safeReactSource(source: unknown): ReactSourceInfo | undefined {
 
 // Same set minus CR/LF, for formats that escape line breaks themselves (GitHub workflow commands).
 // eslint-disable-next-line no-control-regex
-const UNSAFE_INLINE_RE = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+const UNSAFE_INLINE_RE = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
 
 /** Like {@link toSingleLine} but keeps CR/LF (for callers that escape line breaks themselves). */
 export function stripControlChars(value: string): string {
