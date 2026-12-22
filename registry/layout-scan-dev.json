@@ -3,7 +3,7 @@
   "name": "layout-scan-dev",
   "type": "registry:component",
   "title": "Layout Scan Dev HUD",
-  "description": "Development-only React component that mounts the layout-scan CSS geometry X-ray HUD (CLS vectors, horizontal overflow radar, broken position: sticky, and trapped z-index inspector) with zero production bundle impact.",
+  "description": "Development-only React component that mounts the layout-scan CSS geometry X-ray HUD (CLS vectors, horizontal overflow radar, broken position: sticky, and trapped z-index inspector) with zero production bundle impact. Options are read once on mount, so inline option objects do not restart the HUD.",
   "devDependencies": [
     "layout-scan"
   ],
@@ -11,7 +11,7 @@
     {
       "path": "components/layout-scan-dev.tsx",
       "type": "registry:component",
-      "content": "'use client';\n\nimport { useEffect } from 'react';\nimport type { LayoutScanOptions } from 'layout-scan';\n\nexport interface LayoutScanDevProps {\n  options?: LayoutScanOptions;\n}\n\n/**\n * Mounts the layout-scan diagnostic HUD exclusively in development.\n * Safe for Next.js App Router, Vite, and Remix SSR.\n */\nexport function LayoutScanDev({ options }: LayoutScanDevProps) {\n  useEffect(() => {\n    if (process.env.NODE_ENV !== 'development') {\n      return;\n    }\n\n    let cancelled = false;\n    let stop: (() => void) | undefined;\n\n    void import('layout-scan').then(({ startLayoutScan }) => {\n      if (cancelled) return;\n      stop = startLayoutScan(options);\n    });\n\n    return () => {\n      cancelled = true;\n      stop?.();\n    };\n  }, [options]);\n\n  return null;\n}\n"
+      "content": "'use client';\n\nimport { useEffect, useRef } from 'react';\nimport type { LayoutScanOptions } from 'layout-scan';\n\nexport interface LayoutScanDevProps {\n  /** Read once on mount (inline objects are fine); remount with a new `key` to apply changes. */\n  options?: LayoutScanOptions;\n}\n\n/**\n * Mounts the layout-scan diagnostic HUD exclusively in development.\n * Safe for Next.js App Router, Vite, and Remix SSR.\n */\nexport function LayoutScanDev({ options }: LayoutScanDevProps) {\n  // A ref keeps the HUD (and its CLS history) alive across re-renders that pass a new\n  // inline `options` object; depending on `options` would restart it on every render.\n  const optionsRef = useRef(options);\n\n  useEffect(() => {\n    if (process.env.NODE_ENV !== 'development') {\n      return;\n    }\n\n    let cancelled = false;\n    let stop: (() => void) | undefined;\n\n    void import('layout-scan').then(({ startLayoutScan }) => {\n      if (cancelled) return;\n      stop = startLayoutScan(optionsRef.current);\n    });\n\n    return () => {\n      cancelled = true;\n      stop?.();\n    };\n  }, []);\n\n  return null;\n}\n"
     }
   ]
 }

@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
+### Behaviour changes
+Each item below changes a default. The opt-out, where one exists, is listed with it.
+- **Exit code `2` when the audit cannot run.** This covers usage errors, navigation failures, HTTP error pages, unreadable baselines and I/O errors. Layout findings still exit `1`, and a pass exits `0`. CI scripts that treated every non-zero code the same need no change. Scripts that tested for `1` specifically should now also handle `2`.
+- **HTTP error pages fail the audit.** A main document with status `>= 400` (404/500 pages, auth walls) is no longer audited as if it were the app. It now fails with exit `2`. Opt out with `--allow-http-errors`, MCP `allowHttpErrors: true` or `AuditUrlOptions.allowHttpErrors`.
+- **Playwright now emulates mobile like the Chrome fallback.** Viewports narrower than 768px use `isMobile`, `hasTouch` and DPR 1, so `<meta name="viewport">` is honoured. The verdict no longer depends on whether Playwright is installed. Pages without the meta tag now lay out at 980px on mobile, as on real phones, and produce a warning (see Added).
+- **New overflow findings.** Text or content that sticks out of a box that itself fits is now reported with `kind: 'content'`. Examples are long URLs, unbreakable words and `<pre>`/`<code>`/`<table>` without `overflow-x: auto`. A horizontally scrolling page with no element to blame is reported as `kind: 'document'` on `html`. Both can newly fail pages that passed under 1.5. Use `ignoreSelectors` / `data-layout-scan-ignore` for intentional cases.
+- **Contrast on dark pages.** Pages that opt into a dark color scheme are now measured against the browser's dark canvas instead of white. Such pages declare it via `color-scheme: dark` or `<meta name="color-scheme" content="dark">`, or via `light dark` when the user prefers dark. Light text on these pages is no longer a false failure.
+- **Bounded output for agents.** MCP `audit_url` lists at most 25 findings per category (`maxPerCategory`) and caps its text at 60,000 characters. `--format pr-comment` trims the diagnostics block to stay under GitHub's comment limit (`maxChars`, default 60,000; the summary table is always kept). The `expectNoLayoutBugs` error message lists at most 25 per category. Counts and the pass/fail verdict always use every finding. The CLI `agent` format stays unlimited unless you pass `--max-per-category <n>`.
+- **Sourcemaps are no longer published.** The tarball shrank from 566.9 kB to 254.9 kB packed (2.5 MB to 1.1 MB unpacked).
+
+### Security
+- **Page-controlled React debug data is sanitized** before it reaches output: component names, file names and line numbers in the agent text, snapshot, SARIF, GitHub annotations and PR comment. A hostile page could previously inject newlines and forge `::error` workflow commands or extra agent instructions. Control and line-separator characters are collapsed, and lengths and line numbers are validated.
+- **`get_ci_guard` code generation** now emits `targetUrl` with `JSON.stringify` and validates it as an http(s)/file URL. A crafted URL can no longer break out of the generated Playwright test (quotes, backticks, `${}`, `</script>`, newlines).
+- **`--allowed-hosts` is now enforced at the network level.** Every request the page makes to another host is blocked before it is sent, through CDP `Fetch` interception. That covers redirect hops, iframes, subresources and `fetch`, plus WebSockets via an in-page guard. Hosts are compared after WHATWG URL parsing, so `user@host`, IDN and numeric-IP spellings cannot spoof an allowed host. Every paused request is answered, even if the guard throws. Previously only the first and final URLs were checked.
+
+### Added
+- **MCP 2025-11-25** protocol negotiation (2025-06-18, 2025-03-26 and 2024-11-05 are still accepted).
+- **Typed MCP results**: `outputSchema` plus `structuredContent` on `audit_url` and `get_layout_snapshot`. The structured result has `url`, `passed`, `maxCls`, and per viewport `viewport`, `pageUrl`, `clsTotal`, `blockingIssues` and `counts`, plus `warnings`. The text content is unchanged. Tool descriptions now start with when to use them.
+- **Opt-in MCP screenshot**: `audit_url` with `screenshot: true` returns an annotated PNG of the first failing viewport. It is refused above 1920×1920 px or 1.5 MB, and costs roughly `width*height/750` image tokens (about 1.4k for 1280×800). It is off by default.
+- **Viewport-meta warning**: `AuditUrlResult.warnings`, printed as `## WARNINGS` in agent output and on stderr for other formats. It flags mobile audits where the page ignored the requested width.
+- **Baseline-aware output formats**:
+  - With `--baseline`, `--format pr-comment` shows a "New" column and the baseline verdict.
+  - `--format github` downgrades known findings to `notice`.
+  - `--format sarif` sets `baselineState: new | unchanged`.
+  - `--format json` adds a `baseline` block (`passed`, `newBlockingIssues`, `perViewport`).
+  - API: `formatSarif(reports, { baseline })`, `formatGitHubAnnotations(reports, { baseline })`, `formatGitHubPrComment(report, { baseline, maxPerCategory, maxChars })`, and `BaselineVerdict.perViewport`.
+- `formatForAgent(report, { maxPerCategory })` (`FormatForAgentOptions`) and CLI `--max-per-category <n>`.
+- `OverflowIssue.kind?: 'box' | 'content' | 'document'` (absent means `'box'`).
+- `observeLayoutShifts(onShift, { ignoreSelectors })` (`ObserveLayoutShiftsOptions`).
+- CLI: `check --help` / `check -h`; `-o` is documented as the alias of `--output`; bare hostnames (`example.com/pricing`) default to `https://`.
+- MCP registry metadata: `mcpName` in package.json and `server.json` in the package.
+- `typesVersions`, so `layout-scan/playwright` types resolve under `moduleResolution: node10`.
+
+### Fixed
+- **Selector building on large pages**: sibling statistics are now computed once per parent per scan instead of once per element. A list with 1,500 siblings took about 130 s in the regression test before the fix. Real Chrome audits of a 3,000-node fixture dropped from 8.9 s to 1.6 s.
+- **Live CLS** (`startLayoutScan`) now honours `ignoreSelectors`. History is capped at 200 entries with an incremental session-window score, and the HUD draws only the last 20 shifts, so long dev sessions no longer slow down.
+- **CDP evaluate timeout** now scales with `waitForClsMs`. Long `--wait-cls` values previously timed out at 30 s. `--wait-cls` is capped at 120,000 ms.
+- Malformed `--ignore` / MCP `ignore` selectors are rejected before a browser starts. MCP errors carry only the first line of browser exceptions.
+- The type declaration build (`tsup --dts`) no longer fails on internal engine types.
+
+### Changed
+- CI:
+  - Added a real-browser end-to-end job (`npm run test:e2e`: offline fixtures; it skips locally when no Chrome/Edge is found).
+  - Added a Node 18 smoke job, which checks the built package, `--help` and MCP `tools/list`, to back `engines: >=18`.
+  - Added publint and attw checks.
+  - Added a manual-only (`workflow_dispatch`) provenance publish workflow, which defaults to a dry run.
+- Tests read the package version from package.json.
+
 ## [1.5.0] - 2026-12-21
 
 ### Added

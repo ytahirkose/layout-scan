@@ -1,6 +1,6 @@
 # layout-scan Guide & Reference
 
-Complete guide for **`layout-scan` v1.5.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+Complete guide for **`layout-scan` v1.6.0** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 - **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
@@ -13,7 +13,7 @@ Complete guide for **`layout-scan` v1.5.0** — zero-dependency CSS geometry & l
 | :--- | :--- | :--- |
 | **Trapped `z-index` & `fixed`** | All 15+ W3C stacking-context triggers (`transform`, `translate`, `scale`, `rotate`, `opacity < 1`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `view-transition-name`, `isolation: isolate`, `mix-blend-mode`, `contain`, `will-change`, `container-type`, `transform-style: preserve-3d`, flex/grid child + `z-index`, positioned + `z-index`, `fixed`/`sticky`); exempts `:modal`/`:popover-open` top-layer & root `#__next`/`#root`/`#app`/`[data-radix-portal]`/`[data-overlay-container]` `isolation: isolate`; always flags `position: fixed` captured by `transform`/`filter`/etc. (`severity: 'high'`) | Exact trapping ancestor selector (with `:nth-of-type(N)` sibling disambiguation), triggering CSS property, full stacking chain, React 19 `_debugStack` / React 18 `_debugSource` `<Component> (file:line)` |
 | **Broken `position: sticky`** | Ancestor `overflow: hidden`, non-scrolling `auto`/`scroll` containers on the active sticky axis, missing inset (`top`/`bottom`/`left`/`right` all `auto`), and axis-aware parent `no-scroll-room` (properly allows `overflow: clip` and genuinely scrollable `auto`/`scroll` containers) | Blocking ancestor selector + accurate `hidden` -> `clip` remediation |
-| **Horizontal Overflow** | Visible elements exceeding viewport bounds (accounting for `window.scrollX`), excluding clipped ancestors and `<html style="overflow-x: hidden|clip">`, and deduplicating ancestor/descendant spam | Exact root culprit selector, `+Npx` overflow delta, direction (`left`/`right`/`both`), React source |
+| **Horizontal Overflow** | Visible elements exceeding viewport bounds, text that sticks out of a box that fits (`kind: 'content'`: long URLs, `pre`/`code`/`table`), and unexplained page scroll (`kind: 'document'`) (accounting for `window.scrollX`), excluding clipped ancestors and `<html style="overflow-x: hidden|clip">`, and deduplicating ancestor/descendant spam | Exact root culprit selector, `+Npx` overflow delta, direction (`left`/`right`/`both`), React source |
 | **CLS Layout Shifts** | Real Chromium `PerformanceObserver({ type: 'layout-shift', buffered: true })` with CWV **max session window** scoring (1s gap / 5s max window), filtering `hadRecentInput: true` | Session CLS score, `dx`/`dy` vector arrows with ghost pre-shift outline, shifted selector, React source |
 | **Touch Targets** *(v1.4.0, opt-in `--check-a11y`)* | `findSmallTouchTargets()` checks interactive elements against WCAG 2.2 AA SC 2.5.8: `< 24px` is an `error` only when the 24px-circle spacing exception fails (v1.5; well-spaced targets are `warning` + `spacingException: true`), `< 44px` is a mobile/tablet `warning`; inline links inside sentences and `.sr-only` skip links are exempt (v1.5) | Target selector, measured `width × height`, nearest interactive neighbor gap |
 | **WCAG Contrast** *(v1.4.0, opt-in `--check-a11y`)* | `findLowContrastElements()` composites ancestor backgrounds against WCAG 2.1/2.2 AA (`4.5:1` normal, `3:1` large text) | Foreground/background colors, contrast ratio, deterministic `suggestedColor` hex fix |
@@ -37,24 +37,32 @@ npx layout-scan check http://localhost:3000 --baseline .layout-baseline.json --f
 ```
 
 - Automatically tries project-installed `playwright` / `playwright-core`, or launches local Chrome / Chromium / Edge headless via zero-dependency Node CDP (`fetch` + `WebSocket`).
-- Audits `375x812` (mobile) and `1280x800` (desktop) by default, prints `formatForAgent(report)` (or `--json` / `--pr-comment`), writes an annotated PNG with `--screenshot <path>`, and exits `1` on layout regressions.
+- Audits `375x812` (mobile) and `1280x800` (desktop) by default, prints `formatForAgent(report)` (or `--json` / `--pr-comment`), writes an annotated PNG with `--screenshot <path>`, exits `1` on layout regressions and `2` when the audit cannot run.
 
 ### All CLI Commands & Flags
 
 ```bash
 npx layout-scan check <url> [--mobile] [--desktop] [--viewport <WxH>[,<WxH>]] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] \
   [--ignore <selector>]... [--baseline <file> [--update-baseline]] [--format agent|json|pr-comment|sarif|github] \
-  [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+  [-o|--output <file>] [--max-per-category <n>] [--allow-http-errors] [--screenshot <path>] [--screenshot-url <url>]
 npx layout-scan mcp             # Start stdio MCP server
 npx layout-scan --snippet       # Print 1-line dev setup
 npx layout-scan --ci            # Print Playwright CI guard template
 npx layout-scan --agent-prompt  # Print AI coding agent instructions
 npx layout-scan --bookmarklet   # Print single-line browser bookmarklet URL
 npx layout-scan --version       # Print version
-npx layout-scan --help          # Show all CLI flags
+npx layout-scan --help          # Show all CLI flags (also: npx layout-scan check --help)
 ```
 
-Reports are always written to stdout (or `--output <file>`), even when the audit fails; errors go to stderr and the exit code is `1` on layout bugs (with `--baseline`: only on NEW blocking findings) and on usage/runtime errors.
+Reports are always written to stdout (or `-o`/`--output <file>`), even when the audit fails; errors go to stderr.
+
+**Exit codes (v1.6):** `0` pass, `1` layout bugs (with `--baseline`: only NEW blocking findings), `2` the audit could not run — usage error, navigation failure, HTTP `>= 400` page, unreadable baseline, I/O error. Error pages (404/500, auth walls) are no longer audited as if they were the app; pass `--allow-http-errors` to audit them anyway.
+
+**Mobile emulation & warnings (v1.6):** viewports narrower than 768px are emulated as touch devices that honour `<meta name="viewport">`, with Playwright and with the Chrome fallback alike. A page without the tag lays out at 980px like on a real phone, and the CLI prints a `## WARNINGS` line (stderr for non-agent formats). A bare host such as `example.com/pricing` is treated as `https://example.com/pricing`.
+
+**Large pages (v1.6):** `--max-per-category <n>` limits how many findings per category the agent and PR-comment formats list (counts and the verdict still use every finding). `--format pr-comment` trims its diagnostics to stay under GitHub's comment size limit.
+
+**Baseline-aware formats (v1.6):** with `--baseline`, `--format pr-comment` adds a "New" column and judges the header by new findings, `--format github` downgrades known findings to `::notice`, `--format sarif` sets `baselineState`, and `--format json` adds a `baseline` block.
 
 **Baseline gating (v1.5):** `--baseline <file> --update-baseline` writes the current JSON result (commit it); later runs with `--baseline <file>` compare per viewport and fail only on new overflow/sticky/stacking findings, on a CLS that both exceeds `--max-cls` and regressed by `>= 0.05`, and — with `--check-a11y` — on new touch-target/contrast findings. The agent output gains a `## BASELINE` section and stderr gets a one-line `Baseline PASS|FAIL` summary. Programmatic equivalent: `compareWithBaseline(parseBaselineReports(json), reports, { maxCls, failOn })`.
 
@@ -70,15 +78,25 @@ Reports are always written to stdout (or `--output <file>`), even when the audit
 Connect Claude Code, Cursor, or Codex directly via stdio JSON-RPC 2.0:
 
 ```bash
-claude mcp add layout-scan -- npx -y layout-scan mcp
+claude mcp add layout-scan -- npx -y layout-scan mcp --allowed-hosts localhost,127.0.0.1
 ```
 
 Exposes three MCP tools (all annotated `readOnlyHint: true`, `destructiveHint: false`):
-- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250, checkA11y?: false, ignore?: string[] })`: Audits a URL and returns structured root-cause diagnostics.
-- `get_layout_snapshot({ url, viewport?, maxCls?, waitForClsMs?, maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false, ignore?: string[] })`: Token-efficient snapshot for small context budgets.
+- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250, checkA11y?: false, ignore?: string[], maxPerCategory?: 25, allowHttpErrors?: false, screenshot?: false })`: Audits a URL and returns structured root-cause diagnostics.
+- `get_layout_snapshot({ url, viewport?, maxCls?, waitForClsMs?, maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false, ignore?: string[], allowHttpErrors?: false })`: Token-efficient snapshot for small context budgets.
 - `get_ci_guard({ targetUrl?: 'http://localhost:3000', maxCls?: 0.1, mode?: 'playwright' | 'snippet' | 'agent-prompt' })`: Returns a tailored Playwright CI guard, dev HUD snippet, or agent prompt.
 
-Hardening: restrict targets with `layout-scan mcp --allowed-hosts localhost,127.0.0.1` (the final URL after redirects is re-checked since v1.5), `file://` needs `--allow-file-urls`, and `waitForClsMs` is capped at 30 s per call.
+Cursor / VS Code / other MCP clients:
+
+```json
+{ "mcpServers": { "layout-scan": { "command": "npx", "args": ["-y", "layout-scan", "mcp", "--allowed-hosts", "localhost,127.0.0.1"] } } }
+```
+
+**Typed results (v1.6, MCP 2025-11-25):** `audit_url` and `get_layout_snapshot` declare an `outputSchema` and return `structuredContent` (`url`, `passed`, `maxCls`, per-viewport `viewport`, `pageUrl`, `clsTotal`, `blockingIssues`, `counts`, plus `warnings`) next to the unchanged text, so agents can branch on `passed` without parsing. `audit_url` lists at most 25 findings per category (`maxPerCategory`) and caps its text at 60,000 characters.
+
+**Screenshots (opt-in):** `audit_url({ url, screenshot: true })` adds an annotated PNG of the first failing viewport. It is refused above 1920x1920 px or 1.5 MB, and costs roughly `width*height/750` image tokens (about 1.4k for 1280x800), so the text report stays the default.
+
+Hardening: restrict targets with `layout-scan mcp --allowed-hosts localhost,127.0.0.1`. Since v1.6 every request to another host (redirect hops, iframes, subresources, `fetch`, WebSockets) is blocked before it is sent, and the final URL is still re-checked. `file://` needs `--allow-file-urls`, and `waitForClsMs` is capped at 30 s per call.
 
 ---
 
@@ -249,10 +267,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 - `findTrappedZIndexElements(root?, maxDepth?, minZIndexThreshold?)`: Default `minZIndexThreshold = 50`; always flags captured `position: fixed`.
 - `findBrokenSticky(root?, maxDepth?)`
 - `findOverflowElements(root?, tolerance?, maxDepth?)`
-- `observeLayoutShifts(onShift)` / `computeClsScore(entries)`
+- `observeLayoutShifts(onShift, { ignoreSelectors? })` / `computeClsScore(entries)`
 - `extractReactSource(el)`: Parses React 19 `_debugStack?.stack` first, falling back to React 18 `_debugSource`.
 - `getSelectorPath(el)`: Generates `CSS.escape`-safe selectors with `:nth-of-type(N)` sibling disambiguation.
-- `formatForAgent(report)`: Formats issues into compact agent-ready Markdown.
+- `formatForAgent(report, { maxPerCategory? })`: Formats issues into compact agent-ready Markdown (unlimited by default; capped lists end with `- ... and N more`).
 - `formatGitHubPrComment(reports, options?)`: Formats single or multi-viewport `LayoutReport`s into GitHub PR Markdown with pass/fail header, summary table, optional `![Layout Scan](screenshotUrl)`, and collapsible `<details>` CSS fixes.
 - `formatGitHubAnnotations(reports, { maxCls?, failOn?, srcRoot?, maxAnnotations? })` *(v1.5)*: GitHub Actions `::error`/`::warning`/`::notice` lines.
 - `compareWithBaseline(baselines, currents, options?)` / `parseBaselineReports(json)` *(v1.5)*: new-findings-only CI verdict against a saved report.

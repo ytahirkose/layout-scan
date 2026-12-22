@@ -18,6 +18,14 @@ npx layout-scan check http://localhost:3000 --check-a11y --pr-comment --screensh
 claude mcp add layout-scan -- npx -y layout-scan mcp --allowed-hosts localhost,127.0.0.1
 ```
 
+Cursor / VS Code / other MCP clients (`io.github.ytahirkose/layout-scan` in the MCP registry):
+
+```json
+{ "mcpServers": { "layout-scan": { "command": "npx", "args": ["-y", "layout-scan", "mcp", "--allowed-hosts", "localhost,127.0.0.1"] } } }
+```
+
+Agent skill: `npx skills add ytahirkose/layout-scan` (installs `skills/layout-scan/SKILL.md`). Exit codes: `0` pass, `1` layout bugs, `2` the audit could not run (e.g. an HTTP 404 page; `--allow-http-errors` to audit it anyway).
+
 Adopting on an existing app? Record today's findings once, then fail CI only on **new** ones:
 
 ```bash
@@ -68,18 +76,18 @@ await expectNoLayoutBugs(page, {
 
 ## Comparison
 
-| Capability | `layout-scan` | `@playwright/mcp` | `axe-core` | Lighthouse |
-| --- | :---: | :---: | :---: | :---: |
-| Runtime dependencies | **0** | Multiple | 0 | Heavy |
-| Trapped `z-index` / captured `fixed` root-cause | ✅ (15+ W3C rules) | ❌ | ❌ | ❌ |
-| Broken `position: sticky` (`hidden` vs `clip`) | ✅ | ❌ | ❌ | ❌ |
-| Mobile horizontal overflow + `scrollX` accuracy | ✅ | ❌ | ❌ | Partial |
-| Live CLS ghost arrows + React 19/18 file:line | ✅ | ❌ | ❌ | Score/nodes |
-| Touch targets (`<24px`/`<44px`) & crowding | ✅ (WCAG 2.2) | ❌ | ✅ | ✅ |
-| Color contrast + deterministic hex fix | ✅ (alpha-composited) | ❌ | ✅ | ✅ |
-| Token-efficient MCP snapshot tool | ✅ (`get_layout_snapshot`) | Accessibility tree | ❌ | ❌ |
-| SARIF 2.1.0 + PR comment + annotated PNG | ✅ | ❌ | Via wrappers | JSON/HTML |
-| GitHub Actions annotations + baseline (new-only) gating | ✅ | ❌ | ❌ | Via LHCI |
+| Capability | `layout-scan` | `@playwright/mcp` | `chrome-devtools-mcp` | `axe-core` | Lighthouse |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| Runtime dependencies | **0** | Multiple | Multiple | 0 | Heavy |
+| Trapped `z-index` / captured `fixed` root-cause | ✅ (15+ W3C rules) | ❌ | ❌ | ❌ | ❌ |
+| Broken `position: sticky` (`hidden` vs `clip`) | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Mobile horizontal overflow (box, text content, page) | ✅ | ❌ | ❌ | ❌ | Partial |
+| Live CLS ghost arrows + React 19/18 file:line | ✅ | ❌ | Trace insight | ❌ | Score/nodes |
+| Touch targets (`<24px`/`<44px`) & crowding | ✅ (WCAG 2.2) | ❌ | Via Lighthouse | ✅ | ✅ |
+| Color contrast + deterministic hex fix | ✅ (alpha-composited, dark-scheme aware) | ❌ | Via Lighthouse | ✅ | ✅ |
+| Token-efficient MCP tool with typed (`structuredContent`) results | ✅ (`get_layout_snapshot`, `audit_url`) | Accessibility tree | Perf trace / Lighthouse | ❌ | ❌ |
+| SARIF 2.1.0 + PR comment + annotated PNG | ✅ | ❌ | ❌ | Via wrappers | JSON/HTML |
+| GitHub Actions annotations + baseline (new-only) gating | ✅ | ❌ | ❌ | ❌ | Via LHCI |
 
 ---
 
@@ -91,6 +99,8 @@ await expectNoLayoutBugs(page, {
 - **WCAG 2.2 Touch Targets & Color Contrast (opt-in CI gate)**: `findSmallTouchTargets` checks interactive hit areas (`< 24px` error unless the WCAG 2.5.8 spacing exception passes, inline links in sentences and `.sr-only` skip links exempt, `< 44px` mobile/tablet warning); `findLowContrastElements` alpha-composites ancestor backgrounds (supporting `rgb`/`rgba`/modern `rgb(r g b / a)`/hex/`transparent`/CSS named colors) and emits a deterministic compliant `suggestedColor` hex fix. Enable CI failure via `--check-a11y` or `failOn: { touchTargets: true, contrast: true }`.
 - **Token-Efficient Agent Snapshots & MCP Server**: `formatAgentSnapshot(report, { format: 'text' | 'json', maxPerCategory, includeRects })` and MCP tool `get_layout_snapshot` (sharing `--allow-file-urls` / `--allowed-hosts` guards with `audit_url`).
 - **GitHub PR Comments, Regression Diffing & SARIF 2.1.0**: Safe Markdown PR tables, fingerprint-based diffs (`diffLayoutReports`), and GitHub Code Scanning SARIF 2.1.0 logs with 6 rules.
+- **Agent-Ready MCP (v1.6)**: MCP 2025-11-25 with typed `structuredContent` results, bounded output on huge pages, an opt-in annotated screenshot (capped, ~1.4k image tokens at 1280x800), and a network-level `--allowed-hosts` allowlist that blocks redirects, subresources and WebSockets to other hosts.
+- **Fewer False Passes (v1.6)**: text-content overflow (long URLs, `pre`/`code`/`table`) and unexplained page scroll, dark-`color-scheme` contrast, HTTP error pages rejected, and identical mobile emulation with or without Playwright (missing `<meta name="viewport">` is flagged).
 - **Baseline Gating & GitHub Annotations (v1.5)**: `compareWithBaseline` / `--baseline` fail CI only on new blocking findings; `formatGitHubAnnotations` / `--format github` annotate the workflow run and PR diff (React `file:line`); `--viewport WxH` and `ignoreSelectors` / `--ignore` for custom sizes and third-party widgets.
 
 ---
@@ -108,7 +118,7 @@ await expectNoLayoutBugs(page, {
 | `formatGitHubAnnotations` | `layout-scan`, `layout-scan/playwright` | GitHub Actions `::error`/`::warning` annotations (repo-relative `file`/`line`) |
 | `compareWithBaseline` / `parseBaselineReports` | `layout-scan`, `layout-scan/playwright` | Fail only on new blocking findings vs a saved JSON report |
 | `expectNoLayoutBugs` / `captureAnnotatedScreenshot` | `layout-scan/playwright` | Playwright CI assertion & numbered PNG screenshot annotator |
-| `layout-scan check` / `layout-scan mcp` | CLI binary | Headless URL audit (`--check-a11y`, `--viewport WxH`, `--ignore`, `--baseline`, `--format sarif\|github`, `--pr-comment`, `--screenshot`) & MCP server |
+| `layout-scan check` / `layout-scan mcp` | CLI binary | Headless URL audit (`--check-a11y`, `--viewport WxH`, `--ignore`, `--baseline`, `--format sarif\|github`, `--pr-comment`, `--screenshot`, `--allow-http-errors`) & MCP server |
 
 ---
 

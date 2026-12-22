@@ -1,4 +1,4 @@
-# layout-scan (v1.5.0) — Complete LLM & Agent Reference
+# layout-scan (v1.6.0) — Complete LLM & Agent Reference
 
 > Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 
@@ -66,21 +66,21 @@ export interface PlaywrightAuditOptions {
 - `findOverflowElements(root?, tolerance = 1, maxDepth = 200): OverflowIssue[]`
 - `findSmallTouchTargets(root?, minTouchTargetPx?, maxDepth = 200): TouchTargetIssue[]`
 - `findLowContrastElements(root?, maxDepth = 200): ContrastIssue[]`
-- `observeLayoutShifts(onShift: (issue: ClsIssue) => void): () => void`
+- `observeLayoutShifts(onShift: (issue: ClsIssue) => void, options?: { ignoreSelectors?: string[] }): () => void`
 - `computeClsScore(entries: ReadonlyArray<{ value: number; startTime: number }>): number` — Core Web Vitals max session window (1000ms gap, 5000ms max window).
 - `extractReactSource(el: Element | null | undefined): ReactSourceInfo | undefined` — Inspects `__reactFiber$` / `__reactInternalInstance$`; parses React 19 `_debugStack?.stack` first, falling back to React 18 `_debugSource`.
-- `formatForAgent(report: LayoutReport): string` — Markdown diagnostic output (`## CLS`, `## OVERFLOW`, `## BROKEN STICKY`, `## TRAPPED Z-INDEX`, plus `## TOUCH TARGETS` & `## CONTRAST` when present).
+- `formatForAgent(report: LayoutReport, options?: { maxPerCategory?: number }): string` — Markdown diagnostic output (`## CLS`, `## OVERFLOW`, `## BROKEN STICKY`, `## TRAPPED Z-INDEX`, plus `## TOUCH TARGETS` & `## CONTRAST` when present).
 - `formatAgentSnapshot(report: LayoutReport, options?: AgentSnapshotOptions): string` — Token-efficient summary (`format: 'text' | 'json'`, `maxPerCategory = 5`, `includeRects = false`) with severity counts, top issues, concise fixes, and React file:line.
-- `formatGitHubPrComment(reports: LayoutReport | LayoutReport[], options?: GitHubPrCommentOptions): string` — Pass/fail status header, summary table (adds `Touch` & `Contrast` columns when findings exist or `failOn` opts in), safe `http`/`https` screenshot embed, and backtick-safe `<details>` block.
-- `formatSarif(reports, options?): SarifLog` — SARIF 2.1.0 log with rules `layout-scan/overflow`, `layout-scan/broken-sticky`, `layout-scan/trapped-z-index`, `layout-scan/cls`, `layout-scan/touch-target`, `layout-scan/contrast`.
+- `formatGitHubPrComment(reports: LayoutReport | LayoutReport[], options?: GitHubPrCommentOptions): string` — Pass/fail status header, summary table (adds `Touch` & `Contrast` columns when findings exist or `failOn` opts in), safe `http`/`https` screenshot embed, and backtick-safe `<details>` block. v1.6: `maxPerCategory`, `maxChars` (default `60000`; trims diagnostics, keeps the table) and `baseline` (a `BaselineVerdict`: adds a "New" column and judges the header by new findings only).
+- `formatSarif(reports, options?): SarifLog` — SARIF 2.1.0 log with rules `layout-scan/overflow`, `layout-scan/broken-sticky`, `layout-scan/trapped-z-index`, `layout-scan/cls`, `layout-scan/touch-target`, `layout-scan/contrast`. v1.6: `options.baseline` (a `LayoutReportSetDiff`) sets `baselineState: 'new' | 'unchanged'` on each result.
 - `diffLayoutReports(baseline, current, options?): LayoutReportDiff` — Fingerprint diffing across all categories (optional `touchTargets`/`contrast` compatible with saved 1.3 reports).
 - `diffLayoutReportsByViewport(baselines, currents, options?): LayoutReportSetDiff`
 - `formatDiffForAgent(diff): string`
 - `isLayoutReportFailing(report, options?): boolean`
 - `countBlockingIssues(report, options?): number`
-- `compareWithBaseline(baselines, currents, options?: LayoutVerdictOptions & DiffLayoutReportsOptions): { passed: boolean; newBlockingIssues: number; setDiff: LayoutReportSetDiff }` — v1.5. Fails only on NEW blocking findings (paired by viewport); CLS fails only if it exceeds `maxCls` AND regressed by `clsRegressionThreshold` (default `0.05`); viewports without a baseline are judged fully.
+- `compareWithBaseline(baselines, currents, options?: LayoutVerdictOptions & DiffLayoutReportsOptions): { passed: boolean; newBlockingIssues: number; perViewport: Array<{ viewport; newBlockingIssues; matchedBaseline }>; setDiff: LayoutReportSetDiff }` — v1.5 (`perViewport` v1.6). Fails only on NEW blocking findings (paired by viewport); CLS fails only if it exceeds `maxCls` AND regressed by `clsRegressionThreshold` (default `0.05`); viewports without a baseline are judged fully.
 - `parseBaselineReports(json: unknown): LayoutReport[]` — v1.5. Accepts a single report, an `AuditUrlResult` (`{ reports }`), or an array; throws otherwise.
-- `formatGitHubAnnotations(reports, options?: { maxCls?, failOn?, srcRoot?, maxAnnotations? = 50 }): string` — v1.5. GitHub Actions workflow commands (`::error` for failing categories, `::warning` for opt-in a11y, `::notice` for latent traps / sub-threshold CLS), escaped per the workflow-command spec, with repo-relative `file=`/`line=`/`col=` from React debug sources when `srcRoot` is given.
+- `formatGitHubAnnotations(reports, options?: { maxCls?, failOn?, srcRoot?, maxAnnotations? = 50, baseline? }): string` — v1.5. With `baseline` (v1.6), findings already in the baseline are downgraded to `::notice` with a ` (baseline)` title suffix. GitHub Actions workflow commands (`::error` for failing categories, `::warning` for opt-in a11y, `::notice` for latent traps / sub-threshold CLS), escaped per the workflow-command spec, with repo-relative `file=`/`line=`/`col=` from React debug sources when `srcRoot` is given.
 
 ### Playwright / Puppeteer CI Guard (`layout-scan/playwright`)
 - `auditPageLayout(page: PageLike, options?: PlaywrightAuditOptions): Promise<LayoutReport>`
@@ -112,6 +112,7 @@ Safeguards:
 
 ### 3. Horizontal Overflow Radar
 - `window.scrollX`-aware, checks `<html>` `overflow-x: hidden|clip`, skips `position: fixed` false clipping by ordinary non-containing-block ancestors, deduplicates ancestor/descendant spam, emits `host >>> inner` selectors across open shadow roots.
+- v1.6 `kind` field: `'box'` (default; the element box exceeds the viewport), `'content'` (the box fits but its text/children do not: long URLs or words, `pre`/`code`/`table` without `overflow-x: auto`; fix with `overflow-wrap: anywhere` or `overflow-x: auto`), `'document'` (the page scrolls horizontally but no element can be blamed; selector `html`).
 
 ### 4. Touch Target Size (WCAG 2.2 SC 2.5.8)
 - Checks visible, enabled, non-`aria-hidden` elements matching `button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])`.
@@ -123,7 +124,7 @@ Safeguards:
 
 ### 5. WCAG Color Contrast (SC 1.4.3)
 - Parses `rgb()`, `rgba()`, modern space-separated `rgb(r g b / a)`, `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `transparent`, and all standard CSS Color 4 named colors.
-- Alpha-composites ancestor `background-color` layers up to `<html>` (white `#ffffff` canvas fallback) and applies effective ancestor `opacity`.
+- Alpha-composites ancestor `background-color` layers up to `<html>` (canvas fallback: white `#ffffff`, or the browser's dark `Canvas` color when the page opts into a dark `color-scheme` via CSS or `<meta name="color-scheme">`) and applies effective ancestor `opacity`.
 - Skips elements over non-solid `background-image` gradients/images (when background color is not opaque), SVG namespace nodes, disabled controls, `aria-hidden` subtrees, visually hidden `.sr-only` text, and fully transparent glyphs (`color: transparent`).
 - Requires `4.5:1` for normal text, `3:1` for large text (`>= 24px` or `>= 18.66px` bold). Emits deterministic hue-preserving compliant `suggestedColor` (`#rrggbb`).
 - Opt-in CI gating (`failOn.contrast: true` or CLI `--check-a11y`).
@@ -139,12 +140,12 @@ Safeguards:
 ```bash
 npx layout-scan check <url> [--mobile] [--desktop] [--viewport <WxH>[,<WxH>]] [--max-cls 0.1] [--wait-cls 250] [--check-a11y] \
   [--ignore <selector>]... [--baseline <file> [--update-baseline]] [--format agent|json|pr-comment|sarif|github] \
-  [--output <file>] [--screenshot <path>] [--screenshot-url <url>]
+  [-o|--output <file>] [--max-per-category <n>] [--allow-http-errors] [--screenshot <path>] [--screenshot-url <url>]
 npx layout-scan mcp [--allow-file-urls] [--allowed-hosts <h1,h2>]
 npx layout-scan --snippet | --ci | --agent-prompt | --bookmarklet | --version | --help
 ```
 
-Exit codes: `0` pass; `1` layout bugs (with `--baseline`: only NEW blocking bugs), usage error, or runtime error (message on stderr). Reports always go to stdout (or `--output`).
+Exit codes: `0` pass; `1` layout bugs (with `--baseline`: only NEW blocking bugs); `2` the audit could not run — usage error, navigation failure, HTTP `>= 400` page (opt out with `--allow-http-errors`), unreadable baseline or I/O error (message on stderr). Reports always go to stdout (or `-o`/`--output`). `check --help` prints help; a bare host such as `example.com` means `https://`. Mobile viewports (`< 768px`) are emulated as touch devices that honour `<meta name="viewport">`; pages without it get a `## WARNINGS` line because phones lay them out at 980px.
 
 Baseline workflow (v1.5):
 ```bash
@@ -153,9 +154,13 @@ npx layout-scan check http://localhost:3000 --baseline .layout-baseline.json --f
 ```
 
 ### MCP Server (`layout-scan mcp`)
-Zero-dependency stdio JSON-RPC 2.0 server (`10 MiB` max line guard) supporting `initialize`, `ping`, `tools/list`, and `tools/call`:
-- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), checkA11y?: false, ignore?: string[] })`
-- `get_layout_snapshot({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false, ignore?: string[] })`
+Zero-dependency stdio JSON-RPC 2.0 server (`10 MiB` max line guard, protocol `2025-11-25`, older 2025-06-18/2025-03-26/2024-11-05 accepted) supporting `initialize`, `ping`, `tools/list`, and `tools/call`:
+- `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), checkA11y?: false, ignore?: string[], maxPerCategory?: 25, allowHttpErrors?: false, screenshot?: false })`
+- `get_layout_snapshot({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false, ignore?: string[], allowHttpErrors?: false })`
 - `get_ci_guard({ targetUrl?: 'http://localhost:3000', maxCls?: 0.1, mode?: 'playwright' | 'snippet' | 'agent-prompt' })`
 
-Both `audit_url` and `get_layout_snapshot` restrict URLs to `http://`/`https://` by default; `file://` requires `--allow-file-urls` and host allowlisting uses `--allowed-hosts <h1,h2>`. Since v1.5 the final URL after redirects is re-checked and the report discarded on a violation. All tools carry MCP `annotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`).
+`audit_url` and `get_layout_snapshot` declare an `outputSchema` and return `structuredContent` next to the text: `{ url, passed, maxCls, viewports: [{ viewport, pageUrl, clsTotal, blockingIssues, counts: { total, overflow, sticky, stacking, cls, touchTargets, contrast } }], warnings }`. `audit_url` text is capped at 25 findings per category and 60,000 characters. `screenshot: true` adds an annotated PNG `image` block (first failing viewport), refused above 1920x1920 px or 1.5 MB; it costs roughly `width*height/750` image tokens (about 1.4k for 1280x800), so request it only when the text is not enough.
+
+Both URL tools restrict URLs to `http://`/`https://` by default; `file://` requires `--allow-file-urls`. With `--allowed-hosts <h1,h2>`, every request the page makes to another host (redirect hops, iframes, subresources, `fetch`, WebSockets) is blocked before it is sent, and the final URL is re-checked. All tools carry MCP `annotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`).
+
+Install: `claude mcp add layout-scan -- npx -y layout-scan mcp --allowed-hosts localhost,127.0.0.1`, or for Cursor / VS Code / other clients: `{ "mcpServers": { "layout-scan": { "command": "npx", "args": ["-y", "layout-scan", "mcp", "--allowed-hosts", "localhost,127.0.0.1"] } } }`. Registry name: `io.github.ytahirkose/layout-scan`.

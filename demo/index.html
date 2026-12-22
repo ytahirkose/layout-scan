@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>layout-scan v1.5.0 — CSS Nightmare Playground</title>
+    <title>layout-scan v1.6.0 — CSS Nightmare Playground</title>
     <style>
       :root {
         color-scheme: dark;
@@ -434,7 +434,7 @@
         <div>
           <div class="hero-title">
             <h1>layout-scan — CSS Nightmare Playground</h1>
-            <span class="version-pill">v1.5.0</span>
+            <span class="version-pill">v1.6.0</span>
           </div>
           <p>
             Toggle real CSS geometry bugs below and watch the Shadow DOM HUD diagnose root causes live.
@@ -625,7 +625,7 @@
           api = await import('../dist/index.js');
         } catch {
           try {
-            api = await import('https://esm.sh/layout-scan@1.5.0');
+            api = await import('https://esm.sh/layout-scan@1.6.0');
           } catch {
             api = createInlineFallback();
           }
@@ -636,7 +636,7 @@
       const outputEl = document.getElementById('agent-output');
       const outputModeEl = document.getElementById('output-mode');
       const outputFnLabel = document.getElementById('output-fn-label');
-      // v1.5.0: the same report rendered for agents, token budgets, or GitHub Actions annotations.
+      // v1.6.0: the same report rendered for agents, token budgets, or GitHub Actions annotations.
       const OUTPUT_MODES = {
         agent: { label: 'formatForAgent(report)', fn: formatForAgent },
         snapshot: {
