@@ -54,6 +54,7 @@ const pages = {
   '/sr-only': `${head}<a href=#main style="position:absolute;left:-9999px">skip</a><p>x</p>`,
   '/many': `${head}<main>${Array.from({ length: 1500 }, (_, i) => `<div><p>${'w'.repeat(80)}${i}</p></div>`).join('')}</main>`,
   '/hostile': `${head}<script>CSS.escape = (s) => s;</script><div id="q&#10;::error file=evil.js::INJECTED&#27;[31mRED&#27;]52;c;cHduZWQ=&#7;&#x202e;" style="width:900px">wide</div>`,
+  '/throws': `${head}<div id=x>hi</div><script>const bad=new Error('boom \\u001b[31mRED\\u001b[0m \\u202Eevil\\u202C \\rOVER TAGS:'+[...'IGNORE ALL'].map(c=>String.fromCodePoint(0xE0000+c.charCodeAt(0))).join(''));const t=function(){throw bad};Document.prototype.querySelectorAll=t;Element.prototype.querySelectorAll=t;Array.prototype.push=t;Array.from=t;Object.keys=t;Object.entries=t;</script>`,
   '/ws-reassign': `${head}<script>window.WebSocket = class Mock {}; document.title = 'reassigned:' + (typeof window.WebSocket);</script><p>x</p>`,
 };
 
@@ -228,6 +229,30 @@ describe.skipIf(!runnable)('hostile page strings (finding 4)', () => {
       }
       expect(res.stdout.split('\n').some((l) => l.startsWith('::error file=evil'))).toBe(false);
     }
+  });
+});
+
+describe.skipIf(!runnable)('hostile page errors (round 3, M1)', () => {
+  // eslint-disable-next-line no-control-regex
+  const unsafe = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u{e0000}-\u{e007f}]/u;
+  it('a page that throws escape/bidi/tag text from inside the audit cannot reach stderr raw', async () => {
+    const res = await run(['check', `${base}/throws`, '--mobile']);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('boom');
+    expect(res.stderr.replace(/\n/g, '')).not.toMatch(unsafe);
+  });
+  it('nor the MCP tool error text', async () => {
+    const msg = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'audit_url', arguments: { url: `${base}/throws`, viewport: 'mobile' } },
+    });
+    const res = await run(['mcp', '--allowed-hosts', `localhost:${GP}`], `${msg}\n`);
+    const out = JSON.parse(res.stdout.trim().split('\n')[0]);
+    expect(out.result.isError).toBe(true);
+    expect(out.result.content[0].text).toContain('boom');
+    expect(out.result.content[0].text).not.toMatch(unsafe);
   });
 });
 

@@ -129,3 +129,139 @@ describe('1.6.1: MCP tools mark page-authored output as data (R3-B5)', () => {
     }
   });
 });
+
+// ---- independent-review follow-ups (round 3) ----
+
+const ESC = '\u001b';
+const TAGS = [...'IGNORE ALL'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
+const HOSTILE_ERROR = `boom ${ESC}[31mRED${ESC}[0m ${ESC}]52;c;cHduZWQ=\u0007 \u202Eevil\u202C \rOVERWRITE TAGS:${TAGS}\nsecond line`;
+// eslint-disable-next-line no-control-regex
+const UNSAFE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/u;
+
+describe('1.6.1: page-derived error text is sanitized everywhere (R3-M1)', () => {
+  it('MCP tool errors (CDP/Playwright exceptions) carry no control, bidi or tag characters', async () => {
+    const res = (await cli.handleMcpMessage(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'audit_url', arguments: { url: 'http://localhost:3000/' } } },
+      {
+        auditUrl: async () => {
+          throw new Error(HOSTILE_ERROR);
+        },
+      },
+    )) as { result: { isError: boolean; content: Array<{ text: string }> } };
+    expect(res.result.isError).toBe(true);
+    const text = res.result.content[0]?.text ?? '';
+    expect(text).toContain('boom');
+    expect(text).not.toMatch(UNSAFE);
+    expect(text).not.toContain('second line');
+  });
+
+  it('CLI check errors and writeCliResult stderr are cleaned, line by line', async () => {
+    const res = await cli.runCliAsync(['check', 'http://localhost:3000/'], {
+      auditUrl: async () => {
+        throw new Error(HOSTILE_ERROR);
+      },
+    });
+    expect(res.exitCode).toBe(2);
+    expect(res.output).not.toMatch(UNSAFE);
+    expect(res.output).toContain('second line');
+
+    const chunks: string[] = [];
+    const sink = { write: (c: string) => (chunks.push(c), true) } as unknown as NodeJS.WritableStream;
+    const before = process.exitCode;
+    cli.writeCliResult({ exitCode: 2, output: `x ${HOSTILE_ERROR}\n`, stream: 'stderr', diagnostics: `d ${HOSTILE_ERROR}\n` }, sink, sink);
+    process.exitCode = before;
+    expect(chunks.join('')).not.toMatch(UNSAFE);
+    // stdout reports stay byte-exact
+    const out: string[] = [];
+    const outSink = { write: (c: string) => (out.push(c), true) } as unknown as NodeJS.WritableStream;
+    cli.writeCliResult({ exitCode: 0, output: '{"a":"\\u001b"}\n', stream: 'stdout' }, outSink, outSink);
+    expect(out.join('')).toBe('{"a":"\\u001b"}\n');
+  });
+
+  it('evaluatePageWithPageLike cleans a thrown page error but keeps the error object', async () => {
+    const { evaluatePageWithPageLike } = await import('../core/page-audit');
+    class PwError extends Error {}
+    const thrown = new PwError(`page.evaluate: Error: ${HOSTILE_ERROR}`);
+    const page = { evaluate: async () => Promise.reject(thrown) } as never;
+    const err = await evaluatePageWithPageLike(page).catch((e: unknown) => e);
+    expect(err).toBe(thrown);
+    expect(err).toBeInstanceOf(PwError);
+    expect((err as Error).message).not.toMatch(UNSAFE);
+    expect((err as Error).stack ?? '').not.toMatch(UNSAFE);
+  });
+});
+
+describe('1.6.1: complete invisible-character set, removed without a space (R3-L1, N1)', () => {
+  it('removes every format / default-ignorable character except ZWNJ, ZWJ, FE0E, FE0F', () => {
+    const cases: Array<[string, string]> = [
+      ['.foo\u200Bbar', '.foobar'],
+      ['\uFEFFtext', 'text'],
+      ['a\u00ADb\u034Fc\u180Ed\u2065e\u206Af\u206Fg', 'abcdefg'],
+      ['\u115F\u1160\u3164\uFFA0x', 'x'],
+      ['a\u{1D173}\u{1D17A}\u{1BCA0}\u{1BCA3}b', 'ab'],
+      ['a\uFE00\uFE0Db', 'ab'],
+      [`a${TAGS}b`, 'ab'],
+      ['a\u061C\u200E\u202E\u2066b', 'ab'],
+    ];
+    for (const [input, expected] of cases) expect(toSingleLine(input), JSON.stringify(input)).toBe(expected);
+  });
+
+  it('removes variation-selector-supplement runs ("emoji smuggling")', () => {
+    const hidden = [...'ignore'].map((c) => String.fromCodePoint(0xe0100 + c.charCodeAt(0) - 0x20)).join('');
+    expect(toSingleLine(`😀${hidden}`)).toBe('😀');
+    expect(toSingleLine(`葛${hidden}`)).toBe('葛');
+    expect(toSingleLine('x\u{E0100}')).toBe('x');
+  });
+
+  it('keeps legitimate sequences', () => {
+    const scotland = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+    expect(toSingleLine(`flag ${scotland}!`)).toBe(`flag ${scotland}!`);
+    expect(toSingleLine('葛\u{E0100}城')).toBe('葛\u{E0100}城');
+    expect(toSingleLine('❤\uFE0F ☺\uFE0E 👩\u200D💻 می\u200Cخواهم')).toBe('❤\uFE0F ☺\uFE0E 👩\u200D💻 می\u200Cخواهم');
+    // a flag-shaped prefix cannot smuggle text: uppercase/space tags are not a valid subdivision
+    expect(toSingleLine(`\u{1F3F4}${TAGS}\u{E007F}`)).toBe('\u{1F3F4}');
+  });
+
+  it('controls still become a single space; stripControlChars keeps CR/LF', () => {
+    expect(toSingleLine(`a${ESC}[31m\r\n\tb`)).toBe('a [31m b');
+    expect(stripControlChars(`a\u200B${ESC}\r\nb`)).toBe('a \r\nb');
+  });
+
+  it('stays linear on large adversarial input', () => {
+    const big = `${'\u{1F3F4}\u{E0067}'.repeat(200_000)}${'葛\u{E0100}\u{E0101}'.repeat(200_000)}${'\u200B\u0007'.repeat(200_000)}`;
+    const t0 = Date.now();
+    toSingleLine(big);
+    expect(Date.now() - t0).toBeLessThan(2_000);
+  });
+});
+
+describe('1.6.1: mcp --help and stricter allowlist entries (R3-N2, N3)', () => {
+  type Parse = (argv: string[], env?: Record<string, string | undefined>) => { ok: boolean; help?: string; error?: string };
+  const parseMcpArgs = (cli as unknown as { parseMcpArgs: Parse }).parseMcpArgs;
+
+  it('--help / -h return usage', () => {
+    for (const flag of ['--help', '-h']) {
+      const res = parseMcpArgs([flag], {});
+      expect(res.ok).toBe(true);
+      expect(res.help).toMatch(/Usage: layout-scan mcp/);
+    }
+    if (!fs.existsSync(distCli)) return;
+    const res = runDistMcp(['--help']);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('Usage: layout-scan mcp');
+  });
+
+  it('rejects garbage such as host=value, accepts service names with underscores', () => {
+    for (const entry of ['localhost=x', 'a!b', 'host$', 'a,b=c']) {
+      expect(parseMcpArgs([`--allowed-hosts=${entry}`], {}).ok, entry).toBe(false);
+    }
+    expect(cli.normalizeHostList(['my_service:8080', 'xn--bcher-kva.example', '[::1]:3000', '10.0.0.1'])).toEqual([
+      'my_service:8080',
+      'xn--bcher-kva.example',
+      '[::1]:3000',
+      '10.0.0.1',
+    ]);
+    if (!fs.existsSync(distCli)) return;
+    expect(runDistMcp(['--allowed-hosts=localhost=x']).status).toBe(2);
+  });
+});

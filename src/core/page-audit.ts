@@ -1,4 +1,4 @@
-import { sanitizePageValue } from './text-safety';
+import { sanitizeErrorText, sanitizePageValue } from './text-safety';
 import engineSource from 'virtual:layout-scan-engine-source';
 import type { PageAuditInput } from './engine';
 import type { LayoutReport, PageLike, PlaywrightAuditOptions } from '../types';
@@ -99,7 +99,24 @@ export async function evaluatePageWithPageLike(
 
   const evaluator = getBrowserPageEvaluator();
   // The page controls its own JS world (it can replace `CSS.escape` etc.): never trust its strings.
-  const report = sanitizePageValue(await page.evaluate(evaluator, input));
+  let raw: LayoutReport;
+  try {
+    raw = await page.evaluate(evaluator, input);
+  } catch (error) {
+    // A hostile page can throw arbitrary text (ANSI/OSC escapes, bidi, hidden tag characters)
+    // from inside the audit: clean the message and stack, keep the error object and its class.
+    if (error instanceof Error) {
+      try {
+        error.message = sanitizeErrorText(error.message);
+        if (typeof error.stack === 'string') error.stack = sanitizeErrorText(error.stack);
+      } catch {
+        throw new Error(sanitizeErrorText(String(error.message)));
+      }
+      throw error;
+    }
+    throw new Error(sanitizeErrorText(String(error)));
+  }
+  const report = sanitizePageValue(raw);
 
   if (!report || typeof report !== 'object' || !Array.isArray(report.overflow)) {
     throw new Error('[layout-scan] Browser evaluation returned an invalid layout report.');

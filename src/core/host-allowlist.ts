@@ -29,6 +29,9 @@ function normalizeHostname(host: string): string | null {
     const parsed = new URL(`http://${bracketed}/`);
     if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.port) return null;
     const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    // After WHATWG normalization a host is ASCII (IDN → punycode): letters, digits, '.', '-', '_'
+    // (container/service names), or an IPv6 literal. Anything else (`=`, `!`, `$`, ...) is a typo.
+    if (!/^[a-z0-9._-]+$/.test(hostname) && !(bare.includes(':') && /^[0-9a-f:.]+$/.test(hostname))) return null;
     return hostname || null;
   } catch {
     return null;

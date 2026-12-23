@@ -17,7 +17,7 @@ import {
 } from './core/page-audit';
 import { formatGitHubPrComment } from './core/pr-comment';
 import { formatSarif } from './core/sarif';
-import { sanitizePageValue } from './core/text-safety';
+import { sanitizeErrorText, sanitizePageValue, toSingleLine } from './core/text-safety';
 import { egressProxyBrowserArgs, startEgressProxy, type EgressProxy } from './core/egress-proxy';
 import { createRequestGuard, normalizeHostList, parseAllowedHosts } from './core/host-allowlist';
 
@@ -384,9 +384,10 @@ function sanitizeLabel(label: string): string {
   return label.replace(/[^\w.:\-[\]()]/g, '').slice(0, 100);
 }
 
+/** First non-empty line of a (possibly page-controlled) message, with every unsafe character removed. */
 function firstLine(text: string): string {
-  const line = text.split(/\r?\n/)[0] ?? text;
-  return line.trim() || text.trim();
+  const lines = sanitizeErrorText(text).split('\n').map((l) => l.trim());
+  return lines.find(Boolean) ?? '';
 }
 
 /**
@@ -1619,7 +1620,8 @@ export async function runCliAsync(
         ...(parsed.allowHttpErrors ? { allowHttpErrors: true } : {}),
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+      // Navigation/evaluation errors can carry page-controlled text: never let it reach a terminal raw.
+      const msg = sanitizeErrorText(error instanceof Error ? error.message : String(error));
       return { exitCode: EXIT_ERROR, output: `[layout-scan] Error: ${msg}\n`, stream: 'stderr' };
     }
 
@@ -2072,7 +2074,7 @@ function resolveMcpPolicy(
     // instead of silently allowing every host. (Unset or empty still means "no allowlist".)
     if (hosts.length === 0 && rawEnvHosts.trim()) {
       throw new Error(
-        `LAYOUT_SCAN_MCP_ALLOWED_HOSTS is set (${JSON.stringify(rawEnvHosts)}) but lists no host. Set it to a comma-separated list such as localhost,127.0.0.1, or unset it.`,
+        `LAYOUT_SCAN_MCP_ALLOWED_HOSTS is set (${JSON.stringify(rawEnvHosts)}) but lists no host. Set it to a comma-separated list such as localhost:3000,127.0.0.1:3000, or unset it.`,
       );
     }
   }
@@ -2082,7 +2084,7 @@ function resolveMcpPolicy(
   };
 }
 
-const MCP_USAGE = 'Usage: layout-scan mcp [--allow-file-urls] [--allowed-hosts <host|host:port,...>] (the flag may be repeated).';
+const MCP_USAGE = 'Usage: layout-scan mcp [--allow-file-urls] [--allowed-hosts <host:port|host,...>] (the flag may be repeated; prefer host:port entries).';
 
 /**
  * Parses `layout-scan mcp` options and validates the effective host policy (flags, then the
@@ -2093,7 +2095,12 @@ const MCP_USAGE = 'Usage: layout-scan mcp [--allow-file-urls] [--allowed-hosts <
 export function parseMcpArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {},
-): { ok: true; deps: Pick<McpServerDeps, 'allowFileUrls' | 'allowedHosts'> } | { ok: false; error: string } {
+):
+  | { ok: true; deps: Pick<McpServerDeps, 'allowFileUrls' | 'allowedHosts'>; help?: string }
+  | { ok: false; error: string } {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    return { ok: true, deps: {}, help: `${MCP_USAGE}\nStarts the layout-scan MCP server on stdio (JSON-RPC 2.0). Env: LAYOUT_SCAN_MCP_ALLOWED_HOSTS, LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1. See SECURITY.md.\n` };
+  }
   let allowFileUrls = false;
   const hosts: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -2282,7 +2289,7 @@ export async function handleMcpMessage(
               content: [
                 {
                   type: 'text',
-                  text: `get_ci_guard rejected: ${error instanceof Error ? error.message : String(error)}`,
+                  text: `get_ci_guard rejected: ${firstLine(error instanceof Error ? error.message : String(error))}`,
                 },
               ],
             },
@@ -2330,7 +2337,7 @@ export async function handleMcpMessage(
           id,
           result: {
             isError: true,
-            content: [{ type: 'text', text: `${toolName} rejected: ${urlPolicyError}` }],
+            content: [{ type: 'text', text: `${toolName} rejected: ${toSingleLine(urlPolicyError)}` }],
           },
         };
       }
@@ -2423,7 +2430,7 @@ export async function handleMcpMessage(
             id,
             result: {
               isError: true,
-              content: [{ type: 'text', text: `${toolName} rejected: ${finalUrlError}` }],
+              content: [{ type: 'text', text: `${toolName} rejected: ${toSingleLine(finalUrlError)}` }],
             },
           };
         }
@@ -2578,7 +2585,7 @@ export function startMcpStdioServer(
       response = {
         jsonrpc: '2.0',
         id: typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null,
-        error: { code: -32603, message: `Internal error: ${message}` },
+        error: { code: -32603, message: `Internal error: ${firstLine(message)}` },
       };
     }
     if (response) {
@@ -2648,10 +2655,12 @@ export function writeCliResult(
 ): void {
   const stream = result.stream ?? (result.exitCode === 0 ? 'stdout' : 'stderr');
   if (result.output) {
-    (stream === 'stdout' ? stdout : stderr).write(result.output);
+    // Reports on stdout are already sanitized by their formatters (and JSON must stay byte-exact);
+    // error text on stderr may quote a hostile page, so it is cleaned line by line.
+    (stream === 'stdout' ? stdout : stderr).write(stream === 'stdout' ? result.output : sanitizeErrorText(result.output));
   }
   if (result.diagnostics) {
-    stderr.write(result.diagnostics);
+    stderr.write(sanitizeErrorText(result.diagnostics));
   }
   if (result.exitCode !== 0) {
     process.exitCode = result.exitCode;
@@ -2687,9 +2696,11 @@ if (isDirectCliExecution()) {
   const argv = process.argv.slice(2);
   if (argv[0] === 'mcp') {
     const parsedMcp = parseMcpArgs(argv.slice(1));
-    if (!parsedMcp.ok) {
+    if (parsedMcp.ok && parsedMcp.help) {
+      process.stdout.write(parsedMcp.help);
+    } else if (!parsedMcp.ok) {
       // invalid or unknown option, or an invalid allowlist entry: fail closed at startup
-      process.stderr.write(`[layout-scan] Error: ${parsedMcp.error}\n`);
+      process.stderr.write(`[layout-scan] Error: ${sanitizeErrorText(parsedMcp.error)}\n`);
       process.exitCode = EXIT_ERROR;
     } else {
       void startMcpStdioServer(process.stdin, process.stdout, parsedMcp.deps).then(() => {
@@ -2703,7 +2714,7 @@ if (isDirectCliExecution()) {
         writeCliResult(result);
       },
       (error: unknown) => {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = sanitizeErrorText(error instanceof Error ? error.message : String(error));
         process.stderr.write(`[layout-scan] Error: ${msg}\n`);
         process.exitCode = EXIT_ERROR;
       },

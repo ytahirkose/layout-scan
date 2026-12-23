@@ -1,22 +1,64 @@
 import type { ReactSourceInfo } from '../types';
 
-// Control characters that can forge lines or terminal output: C0 (incl. TAB, CR, LF, ESC), DEL,
-// C1 (incl. CSI/OSC), U+2028/U+2029 line separators, and bidi marks/overrides/isolates
-// ("Trojan Source", incl. U+061C ALM). Also invisible characters that can hide text from a
-// human reviewer while a model still reads it: Unicode tag characters U+E0000–U+E007F ("ASCII
-// smuggling"), U+200B, U+2060–U+2064, U+FEFF and the interlinear annotation marks U+FFF9–U+FFFB.
-// ZWNJ/ZWJ (U+200C/U+200D) are kept: several scripts and emoji sequences need them.
-// eslint-disable-next-line no-control-regex
-const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2028\u2029\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
+// Page-controlled text is cleaned in one linear pass (`u` flag, Node 18 compatible):
+// - Line breaks and controls that can forge lines or terminal output — C0 (incl. TAB, CR, LF,
+//   ESC), DEL, C1 (incl. CSI/OSC) and U+2028/U+2029 — become a single space.
+// - Invisible format characters (`\p{Cf}`: bidi marks/overrides/isolates incl. U+061C, U+200B,
+//   U+2060–U+2064, U+FEFF, U+FFF9–U+FFFB, Unicode tag characters U+E0000–U+E007F used for "ASCII
+//   smuggling", soft hyphen, ...) and every other default-ignorable code point (variation
+//   selectors incl. U+E0100–U+E01EF "emoji smuggling", Hangul fillers, U+034F, U+180B–U+180F,
+//   ...) are removed (replaced by nothing, so `.a\u200Bb` stays one selector). They can hide text
+//   from a human reviewer that a model still reads.
+// Kept: ZWNJ/ZWJ (U+200C/U+200D, needed by several scripts and emoji sequences), the emoji/text
+// presentation selectors U+FE0E/U+FE0F, RGI subdivision flags (U+1F3F4, 2–7 tag letters/digits,
+// U+E007F, e.g. the flag of Scotland) and one ideographic variation selector directly after a CJK
+// ideograph (a longer run keeps only the ideograph).
+const PAGE_TEXT_RE =
+  // eslint-disable-next-line no-misleading-character-class -- lone ZWNJ/ZWJ/selectors are matched on purpose
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,7}\u{E007F})|(\p{Ideographic})([\u{E0100}-\u{E01EF}]+)|([\p{Cc}\u2028\u2029]+)|(?:(?![\u200C\u200D\uFE0E\uFE0F])[\p{Cf}\p{Default_Ignorable_Code_Point}])+/gu;
+
+function cleanPageText(value: string, keepLineBreaks: boolean): string {
+  return value.replace(
+    PAGE_TEXT_RE,
+    (match: string, flag?: string, ideograph?: string, selectors?: string, controls?: string): string => {
+      if (flag) return flag;
+      if (ideograph !== undefined && selectors !== undefined) {
+        // one supplementary variation selector is a legitimate ideographic variation sequence
+        return selectors.length === 2 ? match : ideograph;
+      }
+      if (controls !== undefined) {
+        if (!keepLineBreaks) return ' ';
+        // keep CR/LF (the caller escapes them); every other control in the run becomes a space
+        return controls.replace(/[^\r\n]+/g, ' ');
+      }
+      return '';
+    },
+  );
+}
 
 /**
- * Collapses control characters (incl. CR/LF) into single spaces so a page-controlled string
- * (selector, React component name, file name) can never start a new line in agent output,
- * CI logs (GitHub `::error` workflow commands), or Markdown. Non-strings become `''`.
+ * Removes control, line-separator and invisible format characters from a page-controlled string
+ * (selector, React component name, file name, browser error) so it can never start a new line
+ * in agent output, CI logs (GitHub `::error` workflow commands) or Markdown, send terminal escape
+ * sequences, or carry hidden text. Controls become a space; invisible characters are removed.
+ * Non-strings become `''`.
  */
 export function toSingleLine(value: unknown): string {
-  if (typeof value !== 'string') return value === undefined || value === null ? '' : String(value).replace(UNSAFE_TEXT_RE, ' ');
-  return value.replace(UNSAFE_TEXT_RE, ' ');
+  if (typeof value !== 'string') return value === undefined || value === null ? '' : cleanPageText(String(value), false);
+  return cleanPageText(value, false);
+}
+
+/**
+ * Sanitizes a possibly multi-line error message that may contain page-controlled text (a browser
+ * exception, a Playwright error): every line goes through {@link toSingleLine}; lines are joined
+ * with `\n` (lone CR and other separators never survive).
+ */
+export function sanitizeErrorText(value: unknown): string {
+  const text = typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value);
+  return text
+    .split(/\r\n|[\r\n\u2028\u2029\u0085]/)
+    .map((line) => toSingleLine(line).trimEnd())
+    .join('\n');
 }
 
 /**
@@ -46,13 +88,9 @@ export function safeReactSource(source: unknown): ReactSourceInfo | undefined {
   };
 }
 
-// Same set minus CR/LF, for formats that escape line breaks themselves (GitHub workflow commands).
-// eslint-disable-next-line no-control-regex
-const UNSAFE_INLINE_RE = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
-
 /** Like {@link toSingleLine} but keeps CR/LF (for callers that escape line breaks themselves). */
 export function stripControlChars(value: string): string {
-  return value.replace(UNSAFE_INLINE_RE, ' ');
+  return cleanPageText(value, true);
 }
 
 const MAX_SANITIZE_DEPTH = 32;
