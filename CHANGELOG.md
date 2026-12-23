@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-23
+
+### Fixed
+- **Interrupted audits no longer leave Chrome running.** On the zero-dependency Chrome/Edge fallback, `SIGINT`, `SIGTERM` or `SIGHUP` sent to `layout-scan check` or `layout-scan mcp` during an audit (Ctrl+C, a CI step timeout, an MCP client stopping the server) used to kill Node only. The headless browser kept running as an orphan with its unauthenticated DevTools port open, and its temporary profile stayed on disk. The browser is now stopped and the profile removed first; then the signal's default behaviour (terminate) applies. The handlers exist only while a browser runs, and a host process that handles the signal itself is not terminated by layout-scan.
+- **The Playwright path no longer hangs on a page that blocks its main thread.** Playwright's `page.evaluate` has no timeout, so a page with an endless loop after `load` hung `layout-scan check` and every later MCP tool call. The audit now fails after `waitForClsMs` + 60 s, the same limit as the Chrome/Edge fallback.
+
+### Security
+- Page-text sanitizer: only the three RGI subdivision flags (England, Scotland, Wales) keep their tag characters. 1.6.1 kept any `U+1F3F4` + tag letters + `U+E007F` sequence, so a page could still hide lowercase ASCII text from a human reviewer as a row of black flags.
+- SECURITY.md: documents the Linux `--no-sandbox` launch of the fallback browser, the audit time limits, and that 1.6.1 was also published without provenance.
+
+### Changed
+- CI: `actions/upload-artifact` v7.0.2 (node24; supersedes the Dependabot PR). The publish `verify` job and the Pages build job no longer restore the shared npm cache, because both build artifacts that get shipped.
+- No dependency changes (still zero runtime dependencies).
+
 ## [1.6.1] - 2026-12-22
 
 ### Behaviour changes
