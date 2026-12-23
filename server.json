@@ -28,7 +28,7 @@
           "name": "--allowed-hosts",
           "description": "Comma-separated allowlist (host or host:port, no wildcards); all browser traffic to other hosts is refused",
           "isRequired": false,
-          "valueHint": "localhost,127.0.0.1:3000"
+          "valueHint": "localhost:3000,127.0.0.1:3000"
         },
         {
           "type": "named",

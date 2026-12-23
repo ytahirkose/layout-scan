@@ -14,8 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - `--allowed-hosts` may now be repeated; the lists are merged. Previously only the first flag counted.
+- Allowlist entries must be host names (letters, digits, `.`, `-`, `_`), IP addresses or `host:port`. Garbage such as `localhost=x` used to be accepted as a host that never matched; it now fails at startup with exit code `2`.
+- `layout-scan mcp --help` / `-h` print the usage and exit `0`.
+- Docs now recommend `host:port` allowlist entries (`localhost:3000,127.0.0.1:3000`). A bare host allows every port on it, so the audited page could reach any local service. SECURITY.md also describes the remaining local-port risk of the Chrome/Edge fallback's DevTools port; moving it to `--remote-debugging-pipe` is planned.
 - `LAYOUT_SCAN_MCP_ALLOWED_HOSTS` set to separators only (for example `" , "`) now fails closed at startup, like an empty `--allowed-hosts` value. It used to allow every host. Unset or empty still means "no allowlist".
-- Page-controlled strings are now also stripped of invisible characters that can hide text from a human reviewer while a model still reads it: Unicode tag characters U+E0000–U+E007F ("ASCII smuggling"), U+061C (Arabic letter mark, a bidi control), U+200B, U+2060–U+2064, U+FEFF and U+FFF9–U+FFFB. ZWNJ and ZWJ are kept.
+- **Error messages that can quote the audited page are sanitized.** A page can throw arbitrary text from inside the audit. Before this release that text reached CLI stderr and MCP tool errors unchanged: ANSI/OSC escape sequences, bidi overrides and hidden tag characters. Browser exceptions (CDP path), Playwright `page.evaluate` errors (message and stack; the error object and its class are kept), MCP tool and internal errors, and everything the CLI writes to stderr now go through the same sanitizer as report strings. JSON and other reports on stdout stay byte-exact.
+- **Invisible characters are removed from page-controlled strings.** This covers every format character (`\p{Cf}`: bidi marks incl. U+061C, U+200B, U+FEFF, Unicode tag characters U+E0000–U+E007F used for "ASCII smuggling") and every other default-ignorable code point (variation selectors incl. the U+E0100–U+E01EF "emoji smuggling" range, Hangul fillers, U+034F, U+180E, ...).
+  - They are removed rather than replaced by a space, so `.a\u200Bb` stays one selector. Controls and line separators still become a space.
+  - Kept: ZWNJ/ZWJ, U+FE0E/U+FE0F, RGI subdivision flags (e.g. 🏴󠁧󠁢󠁳󠁣󠁴󠁿), and a single ideographic variation selector after a CJK ideograph.
 - The `audit_url` and `get_layout_snapshot` tool descriptions now say that selectors, names, URLs and text in the result come from the audited page and are data, not instructions.
 - SECURITY.md recommends Playwright `>= 1.55.1` (GHSA-7mvr-c777-76hp: older browser reinstall scripts skipped TLS certificate checks) and notes that Playwright is resolved from the working directory.
 
@@ -27,7 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `publint` and `@arethetypeswrong/cli` are pinned to exact versions.
   - The demo deployment builds on Node 24, and only its deploy job holds `pages: write` / `id-token: write`.
   - Dependabot updates npm and GitHub Actions weekly, grouped, with a 7-day cooldown.
-- Publishing: the workflow now documents npm trusted publishing (OIDC) as the release path, with `NPM_TOKEN` only as a fallback. It requires npm >= 11.5.1, runs in the `npm-publish` environment and does not restore a dependency cache. See the new `RELEASING.md`.
+- Publishing: the workflow now documents npm trusted publishing (OIDC) as the release path, with `NPM_TOKEN` only as a fallback. See the new `RELEASING.md`.
+  - The unprivileged `verify` job installs, tests, builds, packs the tarball and runs the dry run. It has no id-token and no secrets.
+  - For a real release, the `publish` job runs in the `npm-publish` environment. It has no checkout, no `npm ci` and no cache. It downloads that tarball, checks its sha512, requires npm >= 11.5.1, and runs `npm publish <tarball> --provenance --ignore-scripts`. No dependency code runs next to the OIDC token.
+  - A real publish also checks that the commit is on `main`. If the version is already on npm, the workflow skips with a notice instead of failing.
 - Dev dependencies: `typescript-eslint` 8.76.0 and `@types/node` 22.20.8. Every package in the update had been published for at least 7 days. No runtime dependency changes (still zero).
 
 ## [1.6.0] - 2026-12-22

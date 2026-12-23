@@ -15,14 +15,16 @@ Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touc
 ```bash
 npm i -D layout-scan
 npx layout-scan check http://localhost:3000 --check-a11y --pr-comment --screenshot layout.png
-claude mcp add layout-scan -- npx -y layout-scan mcp --allowed-hosts localhost,127.0.0.1
+claude mcp add layout-scan -- npx -y layout-scan mcp --allowed-hosts localhost:3000,127.0.0.1:3000
 ```
 
 Cursor / VS Code / other MCP clients (`io.github.ytahirkose/layout-scan` in the MCP registry):
 
 ```json
-{ "mcpServers": { "layout-scan": { "command": "npx", "args": ["-y", "layout-scan", "mcp", "--allowed-hosts", "localhost,127.0.0.1"] } } }
+{ "mcpServers": { "layout-scan": { "command": "npx", "args": ["-y", "layout-scan", "mcp", "--allowed-hosts", "localhost:3000,127.0.0.1:3000"] } } }
 ```
+
+Replace `3000` with your dev server's port(s). Prefer `host:port` entries: a bare `localhost` would let the audited page reach every local service on that host.
 
 Agent skill: `npx skills add ytahirkose/layout-scan` (installs `skills/layout-scan/SKILL.md`). Exit codes: `0` pass, `1` layout bugs, `2` the audit could not run (e.g. an HTTP 404 page; `--allow-http-errors` to audit it anyway).
 
