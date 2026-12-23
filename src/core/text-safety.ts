@@ -10,12 +10,13 @@ import type { ReactSourceInfo } from '../types';
 //   ...) are removed (replaced by nothing, so `.a\u200Bb` stays one selector). They can hide text
 //   from a human reviewer that a model still reads.
 // Kept: ZWNJ/ZWJ (U+200C/U+200D, needed by several scripts and emoji sequences), the emoji/text
-// presentation selectors U+FE0E/U+FE0F, RGI subdivision flags (U+1F3F4, 2–7 tag letters/digits,
-// U+E007F, e.g. the flag of Scotland) and one ideographic variation selector directly after a CJK
-// ideograph (a longer run keeps only the ideograph).
+// presentation selectors U+FE0E/U+FE0F, the three RGI subdivision flags (England, Scotland,
+// Wales: U+1F3F4 + tag letters gbeng/gbsct/gbwls + U+E007F; any other tag sequence is removed,
+// since arbitrary "flags" can carry hidden ASCII) and one ideographic variation selector directly
+// after a CJK ideograph (a longer run keeps only the ideograph).
 const PAGE_TEXT_RE =
   // eslint-disable-next-line no-misleading-character-class -- lone ZWNJ/ZWJ/selectors are matched on purpose
-  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,7}\u{E007F})|(\p{Ideographic})([\u{E0100}-\u{E01EF}]+)|([\p{Cc}\u2028\u2029]+)|(?:(?![\u200C\u200D\uFE0E\uFE0F])[\p{Cf}\p{Default_Ignorable_Code_Point}])+/gu;
+  /(\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})|(\p{Ideographic})([\u{E0100}-\u{E01EF}]+)|([\p{Cc}\u2028\u2029]+)|(?:(?![\u200C\u200D\uFE0E\uFE0F])[\p{Cf}\p{Default_Ignorable_Code_Point}])+/gu;
 
 function cleanPageText(value: string, keepLineBreaks: boolean): string {
   return value.replace(
