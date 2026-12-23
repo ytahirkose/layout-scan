@@ -33,7 +33,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: npm
+          # No dependency cache: this job builds what gets deployed (cache poisoning).
+          package-manager-cache: false
 
       - name: Install and build
         run: npm ci && npm run build
