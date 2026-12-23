@@ -857,6 +857,150 @@ class SimpleCdpClient {
   }
 }
 
+/**
+ * How long the in-page audit may run before the call fails: the requested CLS wait plus 60 s
+ * (the same bound on the CDP fallback and the Playwright path).
+ * @internal
+ */
+export function auditDeadlineMs(input: { waitForClsMs?: number }): number {
+  return (input.waitForClsMs ?? 0) + 60_000;
+}
+
+/**
+ * `evaluatePageWithPageLike` with a deadline. Playwright's `page.evaluate` has no timeout, so a
+ * page whose main thread never yields (an endless loop after load) would otherwise hang the CLI
+ * and every later call of the MCP server. The caller closes the page afterwards.
+ * @internal
+ */
+export async function evaluateWithDeadline(
+  page: PageLike,
+  auditInput: PageAuditInput,
+  timeoutMs = auditDeadlineMs(auditInput),
+): Promise<LayoutReport> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `Timed out after ${timeoutMs} ms evaluating the layout audit in the page (is its main thread blocked?).`,
+          ),
+        ),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([evaluatePageWithPageLike(page, auditInput), deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Browsers launched by the CDP fallback that are still running. If the process is interrupted
+ * (SIGINT/SIGTERM/SIGHUP, e.g. Ctrl+C or an MCP client stopping the server) or exits while an
+ * audit runs, they are killed and their temporary profiles removed, instead of leaving an
+ * orphaned headless Chrome with an open DevTools port.
+ */
+interface LiveBrowser {
+  child: ReturnType<typeof spawn>;
+  userDataDir: string;
+}
+const liveBrowsers = new Set<LiveBrowser>();
+const CLEANUP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+
+/** Last resort on `process.exit`: synchronous, so only SIGKILL and a best-effort removal. */
+function killLiveBrowsersSync(): void {
+  for (const browser of liveBrowsers) {
+    try {
+      if (browser.child.exitCode === null && browser.child.signalCode === null) browser.child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+    try {
+      fs.rmSync(browser.userDataDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+  liveBrowsers.clear();
+}
+
+/**
+ * Stops one browser (SIGTERM, SIGKILL after 1 s) and removes its profile once it has exited, so
+ * its helper processes cannot recreate files in the removed directory. Idempotent.
+ */
+async function stopBrowser(browser: LiveBrowser): Promise<void> {
+  const { child } = browser;
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((resolve) => {
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        // wait (bounded) for the kill to land before the profile is removed
+        giveUp = setTimeout(resolve, 2_000);
+      }, 1_000);
+      child.once('exit', () => {
+        clearTimeout(killTimer);
+        if (giveUp) clearTimeout(giveUp);
+        resolve();
+      });
+    });
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    await exited;
+  }
+  try {
+    fs.rmSync(browser.userDataDir, { recursive: true, force: true });
+  } catch {
+    // ignore
+  }
+  liveBrowsers.delete(browser);
+  if (liveBrowsers.size === 0) uninstallBrowserCleanup();
+}
+
+let stoppingOnSignal = false;
+
+function onCleanupSignal(signal: NodeJS.Signals): void {
+  if (stoppingOnSignal) return;
+  stoppingOnSignal = true;
+  void Promise.all([...liveBrowsers].map(stopBrowser)).finally(() => {
+    stoppingOnSignal = false;
+    uninstallBrowserCleanup();
+    // Without other listeners, keep Node's default behaviour for the signal: terminate.
+    if (process.listenerCount(signal) === 0) {
+      try {
+        process.kill(process.pid, signal);
+      } catch {
+        process.exit(128 + (os.constants.signals[signal] ?? 1));
+      }
+    }
+  });
+}
+
+let cleanupInstalled = false;
+
+function installBrowserCleanup(): void {
+  if (cleanupInstalled) return;
+  cleanupInstalled = true;
+  for (const signal of CLEANUP_SIGNALS) process.on(signal, onCleanupSignal);
+  process.on('exit', killLiveBrowsersSync);
+}
+
+function uninstallBrowserCleanup(): void {
+  if (!cleanupInstalled) return;
+  cleanupInstalled = false;
+  for (const signal of CLEANUP_SIGNALS) process.off(signal, onCleanupSignal);
+  process.off('exit', killLiveBrowsersSync);
+}
+
 function writePngFile(filePath: string, bytes: Uint8Array): void {
   const resolved = path.resolve(filePath);
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
@@ -924,18 +1068,29 @@ async function auditViaNodeCdp(
     'about:blank',
   ];
 
-  const child = spawn(browserBin, args, {
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(browserBin, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+  } catch (error) {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    throw error;
+  }
+  const live: LiveBrowser = { child, userDataDir };
+  liveBrowsers.add(live);
+  installBrowserCleanup();
 
   try {
+    const stderr = child.stderr;
+    if (!stderr) throw new Error('Headless browser started without a stderr pipe.');
     const cdpPort = await new Promise<number>((resolve, reject) => {
       let stderrBuf = '';
       let settled = false;
 
       const detach = () => {
         clearTimeout(timer);
-        child.stderr.off('data', onData);
+        stderr.off('data', onData);
         child.off('error', onError);
         child.off('exit', onExit);
       };
@@ -978,7 +1133,7 @@ async function auditViaNodeCdp(
         reject(new Error(`Timed out waiting for headless browser (${browserBin}) DevTools port.`));
       }, 12_000);
 
-      child.stderr.on('data', onData);
+      stderr.on('data', onData);
       child.once('error', onError);
       child.once('exit', onExit);
     });
@@ -1056,7 +1211,7 @@ async function auditViaNodeCdp(
             returnByValue: true,
           },
           // The in-page audit waits `waitForClsMs` before scanning: never time out before that.
-          (auditInput.waitForClsMs ?? 0) + 60_000,
+          auditDeadlineMs(auditInput),
         );
 
         if (evalRes.exceptionDetails) {
@@ -1106,33 +1261,7 @@ async function auditViaNodeCdp(
 
     return { reports, screenshot: capturedScreenshot };
   } finally {
-    if (child.exitCode === null) {
-      const exited = new Promise<void>((resolve) => {
-        const killTimer = setTimeout(() => {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          resolve();
-        }, 1_000);
-        child.once('exit', () => {
-          clearTimeout(killTimer);
-          resolve();
-        });
-      });
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      await exited;
-    }
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+    await stopBrowser(live);
   }
 }
 
@@ -1251,7 +1380,7 @@ async function auditUrlWithPolicy(
                 ? (response as { status: () => number }).status()
                 : undefined;
             assertNavigationOk(url, status, nav.allowHttpErrors);
-            const report = await evaluatePageWithPageLike(page, auditInput);
+            const report = await evaluateWithDeadline(page as PageLike, auditInput);
             pwReports.push(report);
 
             const failed = doesReportFail(report, maxCls, checkA11y);
