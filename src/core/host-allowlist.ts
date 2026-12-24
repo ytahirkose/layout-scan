@@ -15,23 +15,24 @@ export interface AllowedHost {
 }
 
 const DEFAULT_PORTS: Record<string, number> = {
-  'http:': 80,
-  'ws:': 80,
-  'https:': 443,
-  'wss:': 443,
+  "http:": 80,
+  "ws:": 80,
+  "https:": 443,
+  "wss:": 443,
 };
 
 function normalizeHostname(host: string): string | null {
-  const bare = host.replace(/^\[|\]$/g, '');
+  const bare = host.replace(/^\[|\]$/g, "");
   if (!bare) return null;
   try {
-    const bracketed = bare.includes(':') ? `[${bare}]` : bare;
+    const bracketed = bare.includes(":") ? `[${bare}]` : bare;
     const parsed = new URL(`http://${bracketed}/`);
-    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.port) return null;
-    const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.port) return null;
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
     // After WHATWG normalization a host is ASCII (IDN → punycode): letters, digits, '.', '-', '_'
     // (container/service names), or an IPv6 literal. Anything else (`=`, `!`, `$`, ...) is a typo.
-    if (!/^[a-z0-9._-]+$/.test(hostname) && !(bare.includes(':') && /^[0-9a-f:.]+$/.test(hostname))) return null;
+    if (!/^[a-z0-9._-]+$/.test(hostname) && !(bare.includes(":") && /^[0-9a-f:.]+$/.test(hostname)))
+      return null;
     return hostname || null;
   } catch {
     return null;
@@ -40,15 +41,15 @@ function normalizeHostname(host: string): string | null {
 
 /** Parses one allowlist entry; throws a descriptive error for malformed or wildcard entries. */
 export function parseAllowedHost(raw: string): AllowedHost {
-  const entry = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const entry = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   const fail = (why: string): never => {
     throw new Error(
       `Invalid --allowed-hosts entry ${JSON.stringify(raw)}: ${why}. Use a hostname, an IP address or host:port, e.g. localhost,127.0.0.1:3000 (wildcards such as *.example.com are not supported; list each host).`,
     );
   };
-  if (!entry) fail('empty entry');
-  if (entry.includes('*')) fail('wildcards are not supported');
-  if (/[\s/@?#\\]/.test(entry) || entry.includes('://')) fail('expected a host, not a URL');
+  if (!entry) fail("empty entry");
+  if (entry.includes("*")) fail("wildcards are not supported");
+  if (/[\s/@?#\\]/.test(entry) || entry.includes("://")) fail("expected a host, not a URL");
   let host: string;
   let portText: string | undefined;
   const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(entry);
@@ -59,15 +60,15 @@ export function parseAllowedHost(raw: string): AllowedHost {
     host = entry; // bare IPv6 literal without port
   } else {
     const m = /^([^:]+)(?::(\d+))?$/.exec(entry);
-    if (!m) return fail('malformed port');
+    if (!m) return fail("malformed port");
     host = m[1] as string;
     portText = m[2];
   }
   const normalized = normalizeHostname(host);
-  if (!normalized) return fail('not a valid hostname or IP address');
+  if (!normalized) return fail("not a valid hostname or IP address");
   if (portText !== undefined) {
     const port = Number(portText);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return fail('port must be 1-65535');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return fail("port must be 1-65535");
     return { host: normalized, port };
   }
   return { host: normalized };
@@ -77,7 +78,7 @@ export function parseAllowedHost(raw: string): AllowedHost {
 export function parseAllowedHosts(hosts: readonly string[]): AllowedHost[] {
   const out: AllowedHost[] = [];
   for (const raw of hosts) {
-    if (typeof raw === 'string' && !raw.trim()) continue;
+    if (typeof raw === "string" && !raw.trim()) continue;
     const parsed = parseAllowedHost(raw);
     if (!out.some((e) => e.host === parsed.host && e.port === parsed.port)) out.push(parsed);
   }
@@ -87,7 +88,7 @@ export function parseAllowedHosts(hosts: readonly string[]): AllowedHost[] {
 /** Canonical string form of an entry: `host`, `host:port`, `[v6]:port` or bare `v6`. */
 export function formatAllowedHost(entry: AllowedHost): string {
   if (entry.port === undefined) return entry.host;
-  return `${entry.host.includes(':') ? `[${entry.host}]` : entry.host}:${entry.port}`;
+  return `${entry.host.includes(":") ? `[${entry.host}]` : entry.host}:${entry.port}`;
 }
 
 /** Normalizes allowlist entries to their canonical string form (throws on invalid entries). */
@@ -96,8 +97,12 @@ export function normalizeHostList(hosts: readonly string[]): string[] {
 }
 
 /** Whether `hostname:port` (already parsed) is allowed by `entries`. */
-export function isHostAllowed(entries: readonly AllowedHost[], hostname: string, port: number): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+export function isHostAllowed(
+  entries: readonly AllowedHost[],
+  hostname: string,
+  port: number,
+): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return entries.some((e) => e.host === host && (e.port === undefined || e.port === port));
 }
 
@@ -106,7 +111,9 @@ export function isHostAllowed(entries: readonly AllowedHost[], hostname: string,
  * opening one would start an SMB connection outside the egress proxy.
  */
 export function isRemoteFileUrl(url: URL): boolean {
-  return url.protocol === 'file:' && (url.hostname !== '' || /^\/(?:\/|%5c|%2f)/i.test(url.pathname));
+  return (
+    url.protocol === "file:" && (url.hostname !== "" || /^\/(?:\/|%5c|%2f)/i.test(url.pathname))
+  );
 }
 
 /**
@@ -129,16 +136,16 @@ export function createRequestGuard(
       return false;
     }
     switch (parsed.protocol) {
-      case 'data:':
-      case 'blob:':
-      case 'about:':
+      case "data:":
+      case "blob:":
+      case "about:":
         return true;
-      case 'file:':
+      case "file:":
         return allowFileUrls && !isRemoteFileUrl(parsed);
-      case 'http:':
-      case 'https:':
-      case 'ws:':
-      case 'wss:': {
+      case "http:":
+      case "https:":
+      case "ws:":
+      case "wss:": {
         if (entries.length === 0) return true;
         const port = parsed.port ? Number(parsed.port) : (DEFAULT_PORTS[parsed.protocol] ?? 0);
         return isHostAllowed(entries, parsed.hostname, port);

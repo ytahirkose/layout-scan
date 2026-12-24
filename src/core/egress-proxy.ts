@@ -1,8 +1,8 @@
-import dns from 'node:dns';
-import http from 'node:http';
-import net from 'node:net';
-import type { Duplex } from 'node:stream';
-import { isHostAllowed, type AllowedHost } from './host-allowlist';
+import dns from "node:dns";
+import http from "node:http";
+import net from "node:net";
+import type { Duplex } from "node:stream";
+import { type AllowedHost, isHostAllowed } from "./host-allowlist";
 
 /**
  * Loopback HTTP(S)/WebSocket forward proxy that enforces the `--allowed-hosts` allowlist for the
@@ -39,21 +39,21 @@ const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
 
 /** RFC 9110 §7.6.1 hop-by-hop fields (plus the legacy proxy ones), never forwarded. */
 const HOP_BY_HOP = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-connection',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
 ]);
 
 function stripHopByHop(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
   const listed = new Set(
-    String(headers.connection ?? '')
-      .split(',')
+    String(headers.connection ?? "")
+      .split(",")
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean),
   );
@@ -67,7 +67,7 @@ function stripHopByHop(headers: http.IncomingHttpHeaders): http.OutgoingHttpHead
 }
 
 function isLocalhostName(host: string): boolean {
-  return host === 'localhost' || host.endsWith('.localhost');
+  return host === "localhost" || host.endsWith(".localhost");
 }
 
 type LookupCallback = (
@@ -77,15 +77,20 @@ type LookupCallback = (
 ) => void;
 
 /** `dns.lookup` that maps `localhost` / `*.localhost` to loopback on every platform. */
-function loopbackAwareLookup(hostname: string, options: dns.LookupOptions, callback: LookupCallback): void {
+function loopbackAwareLookup(
+  hostname: string,
+  options: dns.LookupOptions,
+  callback: LookupCallback,
+): void {
   if (isLocalhostName(hostname.toLowerCase())) {
     const all: dns.LookupAddress[] = [
-      { address: '127.0.0.1', family: 4 },
-      { address: '::1', family: 6 },
+      { address: "127.0.0.1", family: 4 },
+      { address: "::1", family: 6 },
     ];
-    const wanted = options.family === 6 ? all.slice(1) : options.family === 4 ? all.slice(0, 1) : all;
+    const wanted =
+      options.family === 6 ? all.slice(1) : options.family === 4 ? all.slice(0, 1) : all;
     if (options.all) callback(null, wanted);
-    else callback(null, wanted[0]?.address ?? '127.0.0.1', wanted[0]?.family ?? 4);
+    else callback(null, wanted[0]?.address ?? "127.0.0.1", wanted[0]?.family ?? 4);
     return;
   }
   dns.lookup(hostname, options, callback as never);
@@ -101,12 +106,15 @@ function connectOptions(host: string, port: number) {
   };
 }
 
-function parseAuthority(authority: string, defaultPort: number): { host: string; port: number } | null {
+function parseAuthority(
+  authority: string,
+  defaultPort: number,
+): { host: string; port: number } | null {
   try {
     const parsed = new URL(`http://${authority}`);
     if (parsed.username || parsed.password) return null;
     return {
-      host: parsed.hostname.replace(/^\[|\]$/g, ''),
+      host: parsed.hostname.replace(/^\[|\]$/g, ""),
       port: parsed.port ? Number(parsed.port) : defaultPort,
     };
   } catch {
@@ -116,7 +124,9 @@ function parseAuthority(authority: string, defaultPort: number): { host: string;
 
 function refuse(socket: Duplex): void {
   try {
-    socket.end('HTTP/1.1 403 Forbidden\r\nX-Layout-Scan-Blocked: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    socket.end(
+      "HTTP/1.1 403 Forbidden\r\nX-Layout-Scan-Blocked: 1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    );
   } catch {
     socket.destroy();
   }
@@ -128,10 +138,10 @@ function bind(a: Duplex, b: Duplex): void {
     a.destroy();
     b.destroy();
   };
-  a.once('close', kill);
-  b.once('close', kill);
-  a.on('error', kill);
-  b.on('error', kill);
+  a.once("close", kill);
+  b.once("close", kill);
+  a.on("error", kill);
+  b.on("error", kill);
 }
 
 /** Starts the proxy on an ephemeral loopback port. */
@@ -151,17 +161,23 @@ export function startEgressProxy(
     }
     if (sockets.has(socket)) return;
     sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
-    socket.on('error', () => socket.destroy());
+    socket.once("close", () => sockets.delete(socket));
+    socket.on("error", () => socket.destroy());
     const withTimeout = socket as Duplex & { setTimeout?: (ms: number, cb: () => void) => void };
     withTimeout.setTimeout?.(idleTimeoutMs, () => socket.destroy());
   };
-  const allow = (target: { host: string; port: number } | null): target is { host: string; port: number } => {
+  const allow = (
+    target: { host: string; port: number } | null,
+  ): target is { host: string; port: number } => {
     const ok = target !== null && isHostAllowed(entries, target.host, target.port);
     if (!ok) {
       blockedTotal++;
       if (blocked.length < MAX_BLOCKED_LOG) {
-        blocked.push(target ? `${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}` : '(unparsable)');
+        blocked.push(
+          target
+            ? `${target.host.includes(":") ? `[${target.host}]` : target.host}:${target.port}`
+            : "(unparsable)",
+        );
       }
     }
     return ok;
@@ -171,21 +187,21 @@ export function startEgressProxy(
     // Plain-HTTP proxy requests use the absolute form: GET http://host:port/path HTTP/1.1
     let target: URL;
     try {
-      target = new URL(req.url ?? '');
+      target = new URL(req.url ?? "");
     } catch {
-      res.writeHead(400, { 'x-layout-scan-blocked': '1' });
+      res.writeHead(400, { "x-layout-scan-blocked": "1" });
       res.end();
       return;
     }
-    const authority = target.protocol === 'http:' ? parseAuthority(target.host, 80) : null;
+    const authority = target.protocol === "http:" ? parseAuthority(target.host, 80) : null;
     if (!allow(authority)) {
-      res.writeHead(403, { 'x-layout-scan-blocked': '1', 'content-type': 'text/plain' });
-      res.end('Blocked by layout-scan --allowed-hosts');
+      res.writeHead(403, { "x-layout-scan-blocked": "1", "content-type": "text/plain" });
+      res.end("Blocked by layout-scan --allowed-hosts");
       return;
     }
     const badGateway = (): void => {
       if (res.headersSent || res.destroyed) return;
-      res.writeHead(502, { 'content-length': '0' });
+      res.writeHead(502, { "content-length": "0" });
       res.end();
     };
     const headers = stripHopByHop(req.headers);
@@ -201,8 +217,8 @@ export function startEgressProxy(
       },
       (upstreamRes) => {
         // A response cut off by the server must not leave the browser waiting for the rest.
-        upstreamRes.on('error', () => res.destroy());
-        upstreamRes.on('close', () => {
+        upstreamRes.on("error", () => res.destroy());
+        upstreamRes.on("close", () => {
           if (!upstreamRes.complete) res.destroy();
         });
         try {
@@ -218,29 +234,29 @@ export function startEgressProxy(
       },
     );
     // Closed without a response (e.g. an unrequested `101 Switching Protocols`)
-    upstream.on('close', badGateway);
-    upstream.on('socket', (socket) => track(socket));
-    upstream.on('error', () => {
+    upstream.on("close", badGateway);
+    upstream.on("socket", (socket) => track(socket));
+    upstream.on("error", () => {
       badGateway();
     });
     // Streaming responses (EventSource, chunked fetch) must end when the browser goes away.
-    res.on('close', () => upstream.destroy());
-    req.on('close', () => {
+    res.on("close", () => upstream.destroy());
+    req.on("close", () => {
       if (!req.complete) upstream.destroy();
     });
     req.pipe(upstream);
   });
 
   // HTTPS and WebSocket (ws/wss) traffic is tunnelled with CONNECT host:port.
-  server.on('connect', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+  server.on("connect", (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     track(socket);
-    const authority = parseAuthority(req.url ?? '', 443);
+    const authority = parseAuthority(req.url ?? "", 443);
     if (!allow(authority)) {
       refuse(socket);
       return;
     }
     const upstream = net.connect(connectOptions(authority.host, authority.port), () => {
-      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length > 0) upstream.write(head);
       upstream.pipe(socket);
       socket.pipe(upstream);
@@ -250,16 +266,18 @@ export function startEgressProxy(
   });
 
   // Plain `ws://` through an HTTP proxy may arrive as an absolute-form Upgrade request.
-  server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+  server.on("upgrade", (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     track(socket);
     let target: URL | null = null;
     try {
-      target = new URL(req.url ?? '');
+      target = new URL(req.url ?? "");
     } catch {
       target = null;
     }
     const authority =
-      target && (target.protocol === 'http:' || target.protocol === 'ws:') ? parseAuthority(target.host, 80) : null;
+      target && (target.protocol === "http:" || target.protocol === "ws:")
+        ? parseAuthority(target.host, 80)
+        : null;
     if (!target || !allow(authority)) {
       refuse(socket);
       return;
@@ -267,14 +285,14 @@ export function startEgressProxy(
     const requestTarget = `${target.pathname}${target.search}`;
     const hostHeader = target.host;
     const upstream = net.connect(connectOptions(authority.host, authority.port), () => {
-      const lines = [`${req.method ?? 'GET'} ${requestTarget} HTTP/1.1`, `Host: ${hostHeader}`];
+      const lines = [`${req.method ?? "GET"} ${requestTarget} HTTP/1.1`, `Host: ${hostHeader}`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        const name = req.rawHeaders[i] ?? '';
+        const name = req.rawHeaders[i] ?? "";
         // Keep Connection/Upgrade (needed for the WebSocket handshake), drop proxy-* and Host.
         if (/^(proxy-|host$|keep-alive$|te$|trailer$|transfer-encoding$)/i.test(name)) continue;
-        lines.push(`${name}: ${req.rawHeaders[i + 1] ?? ''}`);
+        lines.push(`${name}: ${req.rawHeaders[i + 1] ?? ""}`);
       }
-      upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
+      upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
       if (head.length > 0) upstream.write(head);
       upstream.pipe(socket);
       socket.pipe(upstream);
@@ -283,14 +301,14 @@ export function startEgressProxy(
     bind(socket, upstream);
   });
 
-  server.on('connection', (socket) => track(socket));
+  server.on("connection", (socket) => track(socket));
 
   return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
       const address = server.address();
-      if (!address || typeof address === 'string') {
-        reject(new Error('egress proxy failed to bind'));
+      if (!address || typeof address === "string") {
+        reject(new Error("egress proxy failed to bind"));
         return;
       }
       resolve({
@@ -319,12 +337,12 @@ export function egressProxyBrowserArgs(proxyUrl: string): string[] {
   return [
     `--proxy-server=${proxyUrl}`,
     // Chrome bypasses proxies for localhost/loopback by default; route those through it too.
-    '--proxy-bypass-list=<-loopback>',
+    "--proxy-bypass-list=<-loopback>",
     // Nothing needs local name resolution: the proxy resolves allowed hosts. The EXCLUDE is
     // required: without it Chrome also maps the proxy's own 127.0.0.1 address and every request
     // fails with ERR_PROXY_CONNECTION_FAILED (verified with Chrome 159; see e2e tests).
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     // WebRTC may only use proxied (TCP) connections: no direct UDP to page-chosen IP:port.
-    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
   ];
 }

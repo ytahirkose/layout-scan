@@ -1,4 +1,4 @@
-import type { ReactSourceInfo } from '../types';
+import type { ReactSourceInfo } from "../types";
 
 // Page-controlled text is cleaned in one linear pass (`u` flag, Node 18 compatible):
 // - Line breaks and controls that can forge lines or terminal output — C0 (incl. TAB, CR, LF,
@@ -36,33 +36,39 @@ const LEGACY_WORKFLOW_COMMAND_RE = /##(?=(?:vso)?\[)/gi;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 function collapseKeptInvisibles(run: string): string {
-  const selector = run[0] === '\uFE0E' || run[0] === '\uFE0F' ? (run[0] as string) : '';
-  const joiner = /[\u200C\u200D]/.exec(run.slice(selector.length))?.[0] ?? '';
+  const selector = run[0] === "\uFE0E" || run[0] === "\uFE0F" ? (run[0] as string) : "";
+  const joiner = /[\u200C\u200D]/.exec(run.slice(selector.length))?.[0] ?? "";
   return selector + joiner;
 }
 
 function cleanPageText(value: string, keepLineBreaks: boolean): string {
   return removeUnsafe(value, keepLineBreaks)
     .replace(KEPT_INVISIBLE_RUN_RE, collapseKeptInvisibles)
-    .replace(LEGACY_WORKFLOW_COMMAND_RE, '## ')
-    .replace(LONE_SURROGATE_RE, '\uFFFD');
+    .replace(LEGACY_WORKFLOW_COMMAND_RE, "## ")
+    .replace(LONE_SURROGATE_RE, "\uFFFD");
 }
 
 function removeUnsafe(value: string, keepLineBreaks: boolean): string {
   return value.replace(
     PAGE_TEXT_RE,
-    (match: string, flag?: string, ideograph?: string, selectors?: string, controls?: string): string => {
+    (
+      match: string,
+      flag?: string,
+      ideograph?: string,
+      selectors?: string,
+      controls?: string,
+    ): string => {
       if (flag) return flag;
       if (ideograph !== undefined && selectors !== undefined) {
         // one supplementary variation selector is a legitimate ideographic variation sequence
         return selectors.length === 2 ? match : ideograph;
       }
       if (controls !== undefined) {
-        if (!keepLineBreaks) return ' ';
+        if (!keepLineBreaks) return " ";
         // keep CR/LF (the caller escapes them); every other control in the run becomes a space
-        return controls.replace(/[^\r\n]+/g, ' ');
+        return controls.replace(/[^\r\n]+/g, " ");
       }
-      return '';
+      return "";
     },
   );
 }
@@ -76,7 +82,8 @@ function removeUnsafe(value: string, keepLineBreaks: boolean): string {
  * Non-strings become `''`.
  */
 export function toSingleLine(value: unknown): string {
-  if (typeof value !== 'string') return value === undefined || value === null ? '' : cleanPageText(String(value), false);
+  if (typeof value !== "string")
+    return value === undefined || value === null ? "" : cleanPageText(String(value), false);
   return cleanPageText(value, false);
 }
 
@@ -86,16 +93,17 @@ export function toSingleLine(value: unknown): string {
  * with `\n` (lone CR and other separators never survive).
  */
 export function sanitizeErrorText(value: unknown): string {
-  const text = typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value);
+  const text =
+    typeof value === "string" ? value : value === undefined || value === null ? "" : String(value);
   return text
     .split(/\r\n|[\r\n\u2028\u2029\u0085]/)
     .map((line) => toSingleLine(line).trimEnd())
-    .join('\n');
+    .join("\n");
 }
 
 /** `slice(0, max)` that never ends on half of a surrogate pair. */
 function truncate(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
+  return text.length <= max ? text : text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
 }
 
 /**
@@ -103,18 +111,18 @@ function truncate(text: string, max: number): string {
  * hand-edited baseline JSON file: keeps only string names / finite non-negative line numbers.
  */
 export function safeReactSource(source: unknown): ReactSourceInfo | undefined {
-  if (!source || typeof source !== 'object') return undefined;
+  if (!source || typeof source !== "object") return undefined;
   const raw = source as Record<string, unknown>;
   const componentName =
-    typeof raw.componentName === 'string' && raw.componentName.trim()
+    typeof raw.componentName === "string" && raw.componentName.trim()
       ? truncate(toSingleLine(raw.componentName).trim(), 120)
-      : 'UnknownComponent';
+      : "UnknownComponent";
   const fileName =
-    typeof raw.fileName === 'string' && raw.fileName.trim()
+    typeof raw.fileName === "string" && raw.fileName.trim()
       ? truncate(toSingleLine(raw.fileName).trim(), 512)
       : undefined;
   const int = (v: unknown): number | undefined =>
-    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
   const lineNumber = fileName ? int(raw.lineNumber) : undefined;
   const columnNumber = fileName ? int(raw.columnNumber) : undefined;
   return {
@@ -136,7 +144,9 @@ const MAX_SANITIZE_DEPTH = 32;
 const MAX_PAGE_STRING_CHARS = 4096;
 
 function capPageString(text: string): string {
-  return text.length <= MAX_PAGE_STRING_CHARS ? text : `${truncate(text, MAX_PAGE_STRING_CHARS - 1)}…`;
+  return text.length <= MAX_PAGE_STRING_CHARS
+    ? text
+    : `${truncate(text, MAX_PAGE_STRING_CHARS - 1)}…`;
 }
 
 /**
@@ -147,13 +157,13 @@ function capPageString(text: string): string {
  */
 export function sanitizePageValue<T>(value: T): T {
   const walk = (input: unknown, depth: number): unknown => {
-    if (typeof input === 'string') return capPageString(toSingleLine(input));
-    if (input === null || typeof input === 'number' || typeof input === 'boolean') return input;
-    if (depth >= MAX_SANITIZE_DEPTH || typeof input !== 'object') return undefined;
+    if (typeof input === "string") return capPageString(toSingleLine(input));
+    if (input === null || typeof input === "number" || typeof input === "boolean") return input;
+    if (depth >= MAX_SANITIZE_DEPTH || typeof input !== "object") return undefined;
     if (Array.isArray(input)) return input.map((item) => walk(item, depth + 1));
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(input as Record<string, unknown>)) {
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
       const next = walk((input as Record<string, unknown>)[key], depth + 1);
       if (next !== undefined) out[capPageString(toSingleLine(key))] = next;
     }
@@ -167,17 +177,17 @@ export function redactUrlCredentials(url: string): string {
   try {
     const parsed = new URL(url);
     if (!parsed.username && !parsed.password) return url;
-    parsed.username = '';
-    parsed.password = '';
+    parsed.username = "";
+    parsed.password = "";
     return parsed.href;
   } catch {
     // Not a URL (e.g. a raw `/` in the password): drop everything up to the last `@`.
-    return url.replace(/:\/\/.*@/s, '://');
+    return url.replace(/:\/\/.*@/s, "://");
   }
 }
 
 /** Removes `user:password@` from every (valid, normalized) URL quoted in an error message. */
 export function redactCredentialsInText(text: string): string {
   // `'` is legal in a normalized password; quotes, spaces and slashes are always encoded there.
-  return text.replace(/(:\/\/)[^\s/?#\\"`<>]{1,2048}@/g, '$1');
+  return text.replace(/(:\/\/)[^\s/?#\\"`<>]{1,2048}@/g, "$1");
 }

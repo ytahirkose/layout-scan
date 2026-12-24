@@ -1,4 +1,4 @@
-# layout-scan (v1.7.2) — Complete LLM & Agent Reference
+# layout-scan (v1.7.3) — Complete LLM & Agent Reference
 
 > Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 
@@ -91,7 +91,7 @@ export interface PlaywrightAuditOptions {
 - `countBlockingIssues(report, options?): number`
 - `compareWithBaseline`, `parseBaselineReports`, `formatGitHubAnnotations` (re-exported, v1.5)
 
-Uses a build-time bundled IIFE of `createLayoutEngine` (`virtual:layout-scan-engine-source`) so Playwright and CDP evaluations never depend on runtime `Function.prototype.toString()`.
+Uses a build-time bundled IIFE of the engine (`virtual:layout-scan-engine-source`) so Playwright and CDP evaluations never depend on runtime `Function.prototype.toString()`.
 
 ---
 

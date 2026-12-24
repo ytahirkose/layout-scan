@@ -61,14 +61,14 @@ export interface StackingDiagnosis {
  * is scoped inside an unexpected ancestor stacking context.
  */
 export interface StackingIssue {
-  type: 'stacking';
+  type: "stacking";
   /**
    * Severity classification: `'high'` when `position: fixed` is captured by an ancestor property;
    * `'medium'` when a trapped `z-index` has an overlapping competitor painting above its stacking context;
    * `'low'` when the trap is latent (no overlapping competitor found at scan time). Latent traps do not
    * fail `expectNoLayoutBugs` / `layout-scan check` unless `failOn.latentStacking` is enabled.
    */
-  severity?: 'high' | 'medium' | 'low';
+  severity?: "high" | "medium" | "low";
   /** Selector of the trapped element. */
   selector: string;
   /** Numeric `z-index` of the trapped element (or `0` for `position: fixed` with `z-index: auto`). */
@@ -107,13 +107,13 @@ export interface StackingIssue {
 /**
  * Categorized reason why a `position: sticky` element cannot stick.
  */
-export type StickyFailureReason = 'ancestor-overflow' | 'missing-inset' | 'no-scroll-room';
+export type StickyFailureReason = "ancestor-overflow" | "missing-inset" | "no-scroll-room";
 
 /**
  * Detected broken `position: sticky` element diagnostic.
  */
 export interface StickyIssue {
-  type: 'sticky';
+  type: "sticky";
   /** Selector of the `position: sticky` element. */
   selector: string;
   /** Specific failure mode. */
@@ -142,7 +142,7 @@ export interface StickyIssue {
  * Detected horizontal viewport overflow issue.
  */
 export interface OverflowIssue {
-  type: 'overflow';
+  type: "overflow";
   /**
    * What overflows (since `1.6.0`; absent in older reports, which means `'box'`):
    * `'box'` — the element's own border box crosses the viewport edge;
@@ -150,13 +150,13 @@ export interface OverflowIssue {
    * `<pre>` lines, fixed-width tables) spills past the edge;
    * `'document'` — the page scrolls horizontally but no element could be isolated.
    */
-  kind?: 'box' | 'content' | 'document';
+  kind?: "box" | "content" | "document";
   /** Selector of the overflowing element. */
   selector: string;
   /** Pixels extending past the viewport boundary. */
   overflowPx: number;
   /** Overflow side relative to the viewport. */
-  direction: 'right' | 'left' | 'both';
+  direction: "right" | "left" | "both";
   /** Bounding geometry snapshot. */
   rect: {
     left: number;
@@ -209,7 +209,7 @@ export interface ClsSourceInfo {
  * Detected Cumulative Layout Shift (`layout-shift`) entry without recent user input.
  */
 export interface ClsIssue {
-  type: 'cls';
+  type: "cls";
   /** Shift impact score reported by the browser PerformanceObserver. */
   value: number;
   /** High-resolution timestamp (`entry.startTime`) in milliseconds. */
@@ -228,7 +228,7 @@ export interface ClsIssue {
  * Detected undersized or crowded interactive touch target (WCAG 2.2 SC 2.5.8).
  */
 export interface TouchTargetIssue {
-  type: 'touch-target';
+  type: "touch-target";
   /** Selector of the undersized interactive element. */
   selector: string;
   /** Rendered width in CSS pixels (rounded to 1 decimal). */
@@ -243,7 +243,7 @@ export interface TouchTargetIssue {
    * circle). `'warning'` when `>= 24px` but `< minRequired`, or when `< 24px` but the spacing
    * exception passes (`spacingException: true`).
    */
-  severity: 'error' | 'warning';
+  severity: "error" | "warning";
   /**
    * `true` when the target is `< 24px` and fails the WCAG 2.5.8 spacing exception because of a
    * nearby non-nested interactive neighbor (`nearestNeighborSelector`).
@@ -272,7 +272,7 @@ export interface TouchTargetIssue {
  * Detected low-contrast text element (WCAG 2.1/2.2 SC 1.4.3).
  */
 export interface ContrastIssue {
-  type: 'contrast';
+  type: "contrast";
   /** Selector of the element with insufficient text contrast. */
   selector: string;
   /** Resolved effective foreground color serialized as `#rrggbb`. */
@@ -427,7 +427,7 @@ export interface PlaywrightAuditOptions {
 export interface PageScreenshotOptions {
   path?: string;
   fullPage?: boolean;
-  type?: 'png' | 'jpeg';
+  type?: "png" | "jpeg";
 }
 
 /**
@@ -435,10 +435,7 @@ export interface PageScreenshotOptions {
  */
 export interface PageLike {
   /** Executes a function inside the browser page context. */
-  evaluate<R, Arg = unknown>(
-    pageFunction: (arg: Arg) => R | Promise<R>,
-    arg?: Arg,
-  ): Promise<R>;
+  evaluate<R, Arg = unknown>(pageFunction: (arg: Arg) => R | Promise<R>, arg?: Arg): Promise<R>;
   /** Optional helper returning the current page URL. */
   url?: () => string;
   /** Optional Playwright/Puppeteer screenshot helper. */
@@ -450,14 +447,13 @@ export type {
   AgentSnapshotCategory,
   AgentSnapshotIssueItem,
   AgentSnapshotOptions,
-} from './core/agent-snapshot';
-export type { LayoutVerdictOptions } from './core/verdict';
+} from "./core/agent-snapshot";
 export type {
   DiffCategoryResult,
   DiffLayoutReportsOptions,
   LayoutReportDiff,
   LayoutReportSetDiff,
-} from './core/diff';
+} from "./core/diff";
 export type {
   FormatSarifOptions,
   SarifLevel,
@@ -468,4 +464,5 @@ export type {
   SarifRule,
   SarifRuleId,
   SarifRun,
-} from './core/sarif';
+} from "./core/sarif-types";
+export type { LayoutVerdictOptions } from "./core/verdict";

@@ -1,4 +1,3 @@
-import { toSingleLine } from './text-safety';
 import type {
   ContrastIssue,
   LayoutReport,
@@ -6,7 +5,8 @@ import type {
   StackingIssue,
   StickyIssue,
   TouchTargetIssue,
-} from '../types';
+} from "../types";
+import { toSingleLine } from "./text-safety";
 
 /**
  * Diff bucket for a single issue category comparing `baseline` vs `current` reports.
@@ -34,8 +34,8 @@ export interface DiffLayoutReportsOptions {
 export interface LayoutReportDiff {
   baselineUrl: string;
   currentUrl: string;
-  baselineViewport: LayoutReport['viewport'];
-  currentViewport: LayoutReport['viewport'];
+  baselineViewport: LayoutReport["viewport"];
+  currentViewport: LayoutReport["viewport"];
   overflow: DiffCategoryResult<OverflowIssue>;
   sticky: DiffCategoryResult<StickyIssue>;
   stacking: DiffCategoryResult<StackingIssue>;
@@ -72,7 +72,7 @@ export interface LayoutReportSetDiff {
 
 /** Removes positional `:nth-of-type(N)` / `:nth-child(N)` segments that shift when siblings change. */
 function stripPositional(selector: string | undefined): string {
-  return (selector ?? '').replace(/:nth-(?:of-type|child)\(\d+\)/g, '');
+  return (selector ?? "").replace(/:nth-(?:of-type|child)\(\d+\)/g, "");
 }
 
 function looseOverflowFingerprint(issue: OverflowIssue): string {
@@ -111,7 +111,7 @@ function overflowFingerprint(issue: OverflowIssue): string {
 }
 
 function stickyFingerprint(issue: StickyIssue): string {
-  return `sticky|${issue.selector}|${issue.reason}|${issue.blockingSelector ?? ''}`;
+  return `sticky|${issue.selector}|${issue.reason}|${issue.blockingSelector ?? ""}`;
 }
 
 function stackingFingerprint(issue: StackingIssue): string {
@@ -171,7 +171,7 @@ export function diffLayoutReports(
   options: DiffLayoutReportsOptions = {},
 ): LayoutReportDiff {
   const threshold =
-    typeof options.clsRegressionThreshold === 'number' &&
+    typeof options.clsRegressionThreshold === "number" &&
     Number.isFinite(options.clsRegressionThreshold) &&
     options.clsRegressionThreshold >= 0
       ? options.clsRegressionThreshold
@@ -189,16 +189,14 @@ export function diffLayoutReports(
     stackingFingerprint,
     looseStackingFingerprint,
   ]);
-  const touchTargets = diffIssueCategory(
-    baseline.touchTargets ?? [],
-    current.touchTargets ?? [],
-    [touchTargetFingerprint, looseTouchTargetFingerprint],
-  );
-  const contrast = diffIssueCategory(
-    baseline.contrast ?? [],
-    current.contrast ?? [],
-    [contrastFingerprint, looseContrastFingerprint],
-  );
+  const touchTargets = diffIssueCategory(baseline.touchTargets ?? [], current.touchTargets ?? [], [
+    touchTargetFingerprint,
+    looseTouchTargetFingerprint,
+  ]);
+  const contrast = diffIssueCategory(baseline.contrast ?? [], current.contrast ?? [], [
+    contrastFingerprint,
+    looseContrastFingerprint,
+  ]);
 
   const clsDelta = Number((current.clsTotal - baseline.clsTotal).toFixed(4));
   const clsRegressed = threshold === 0 ? clsDelta > 0 : clsDelta >= threshold;
@@ -266,7 +264,7 @@ export function diffLayoutReportsByViewport(
     }
   }
 
-  const diffs: LayoutReportSetDiff['diffs'] = [];
+  const diffs: LayoutReportSetDiff["diffs"] = [];
   const unmatchedCurrent: LayoutReport[] = [];
   const matchedKeys = new Set<string>();
   for (const report of currents) {
@@ -297,9 +295,11 @@ function viewportWarning(diff: LayoutReportDiff): string {
  * Formats a `LayoutReportDiff` into a concise, actionable summary for AI coding agents and CI logs.
  */
 export function formatDiffForAgent(diff: LayoutReportDiff): string {
-  const clsSign = diff.clsDelta > 0 ? '+' : '';
-  const clsFlag = diff.clsRegressed ? ' [CLS REGRESSION]' : '';
-  const header = toSingleLine(`[layout-scan diff] ${diff.currentUrl} (${diff.currentViewport.width}x${diff.currentViewport.height}) — +${diff.addedCount} new, -${diff.resolvedCount} resolved, ${diff.unchangedCount} persisting | CLS ${diff.baselineClsTotal.toFixed(3)} -> ${diff.currentClsTotal.toFixed(3)} (${clsSign}${diff.clsDelta.toFixed(3)})${clsFlag}`);
+  const clsSign = diff.clsDelta > 0 ? "+" : "";
+  const clsFlag = diff.clsRegressed ? " [CLS REGRESSION]" : "";
+  const header = toSingleLine(
+    `[layout-scan diff] ${diff.currentUrl} (${diff.currentViewport.width}x${diff.currentViewport.height}) — +${diff.addedCount} new, -${diff.resolvedCount} resolved, ${diff.unchangedCount} persisting | CLS ${diff.baselineClsTotal.toFixed(3)} -> ${diff.currentClsTotal.toFixed(3)} (${clsSign}${diff.clsDelta.toFixed(3)})${clsFlag}`,
+  );
 
   if (!diff.hasRegressions && diff.resolvedCount === 0) {
     return diff.viewportMismatch
@@ -313,7 +313,7 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
   }
 
   if (diff.hasRegressions) {
-    lines.push('', '## NEW REGRESSIONS');
+    lines.push("", "## NEW REGRESSIONS");
     if (diff.clsRegressed) {
       lines.push(
         `- CLS regression: ${diff.baselineClsTotal.toFixed(4)} -> ${diff.currentClsTotal.toFixed(4)} (${clsSign}${diff.clsDelta.toFixed(4)})`,
@@ -327,7 +327,7 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
     }
     for (const item of diff.sticky.added) {
       lines.push(
-        `- [sticky] ${item.selector} (${item.reason}${item.blockingSelector ? `, blocker: ${item.blockingSelector}` : ''})`,
+        `- [sticky] ${item.selector} (${item.reason}${item.blockingSelector ? `, blocker: ${item.blockingSelector}` : ""})`,
         `  fix: ${item.suggestedFix}`,
       );
     }
@@ -354,7 +354,7 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
   }
 
   if (diff.resolvedCount > 0) {
-    lines.push('', '## RESOLVED');
+    lines.push("", "## RESOLVED");
     for (const item of diff.overflow.resolved) {
       lines.push(`- [overflow] ${item.selector} (${item.direction})`);
     }
@@ -368,10 +368,12 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
       lines.push(`- [touch-target] ${item.selector} (${item.width}x${item.height}px)`);
     }
     for (const item of diff.contrast.resolved) {
-      lines.push(`- [contrast] ${item.selector} (${item.foregroundColor} on ${item.backgroundColor})`);
+      lines.push(
+        `- [contrast] ${item.selector} (${item.foregroundColor} on ${item.backgroundColor})`,
+      );
     }
   }
 
   // Baseline files can be edited by hand: their strings are no more trusted than a page's.
-  return lines.map((line) => toSingleLine(line)).join('\n');
+  return lines.map((line) => toSingleLine(line)).join("\n");
 }

@@ -1,10 +1,10 @@
+import type { LayoutReport } from "../types";
 import {
-  diffLayoutReportsByViewport,
   type DiffLayoutReportsOptions,
+  diffLayoutReportsByViewport,
   type LayoutReportSetDiff,
-} from './diff';
-import { countBlockingIssues, type LayoutVerdictOptions } from './verdict';
-import type { LayoutReport } from '../types';
+} from "./diff";
+import { countBlockingIssues, type LayoutVerdictOptions } from "./verdict";
 
 /**
  * Options for `compareWithBaseline`: the CI verdict thresholds plus diff tuning.
@@ -70,20 +70,21 @@ export function isKnownBaselineFinding(
 }
 
 function isReportLike(value: unknown): value is LayoutReport {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== "object") return false;
   const r = value as Partial<LayoutReport>;
   return (
-    typeof r.viewport === 'object' &&
+    typeof r.viewport === "object" &&
     r.viewport !== null &&
-    typeof r.viewport.width === 'number' &&
-    typeof r.viewport.height === 'number' &&
+    typeof r.viewport.width === "number" &&
+    typeof r.viewport.height === "number" &&
     Array.isArray(r.overflow) &&
     Array.isArray(r.sticky) &&
     Array.isArray(r.stacking) &&
     Array.isArray(r.cls) &&
-    typeof r.clsTotal === 'number' &&
+    typeof r.clsTotal === "number" &&
     [r.overflow, r.sticky, r.stacking, r.cls, r.touchTargets ?? [], r.contrast ?? []].every(
-      (list) => Array.isArray(list) && list.every((item) => typeof item === 'object' && item !== null),
+      (list) =>
+        Array.isArray(list) && list.every((item) => typeof item === "object" && item !== null),
     )
   );
 }
@@ -96,12 +97,12 @@ function isReportLike(value: unknown): value is LayoutReport {
 export function parseBaselineReports(json: unknown): LayoutReport[] {
   const candidates: unknown[] = Array.isArray(json)
     ? json
-    : json && typeof json === 'object' && Array.isArray((json as { reports?: unknown }).reports)
+    : json && typeof json === "object" && Array.isArray((json as { reports?: unknown }).reports)
       ? (json as { reports: unknown[] }).reports
       : [json];
   if (candidates.length === 0 || !candidates.every(isReportLike)) {
     throw new Error(
-      '[layout-scan] Baseline is not a layout-scan report. Create it with `layout-scan check <url> --format json --output <file>` (or --update-baseline).',
+      "[layout-scan] Baseline is not a layout-scan report. Create it with `layout-scan check <url> --format json --output <file>` (or --update-baseline).",
     );
   }
   return candidates as LayoutReport[];

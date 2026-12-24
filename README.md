@@ -3,6 +3,7 @@
 Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast X-ray — with token-efficient AI agent snapshots, MCP server, CLI URL checker, baseline gating, SARIF 2.1.0 / GitHub annotations, and Playwright CI assertions.
 
 [![npm version](https://img.shields.io/npm/v/layout-scan.svg)](https://www.npmjs.com/package/layout-scan)
+[![CI](https://github.com/ytahirkose/layout-scan/actions/workflows/ci.yml/badge.svg)](https://github.com/ytahirkose/layout-scan/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/demo-live-0EA5E9.svg)](https://ytahirkose.github.io/layout-scan/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](https://github.com/ytahirkose/layout-scan/blob/main/package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](https://github.com/ytahirkose/layout-scan/blob/main/tsconfig.json)

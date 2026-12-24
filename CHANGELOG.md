@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-25
+
+### Fixed
+- An audit on a busy machine could fail with "Timed out waiting for headless browser". Chrome now has 30 s to start instead of 12 s.
+
+### Changed
+- The files are minified: 228 kB instead of 317 kB to download. The engine and the CLI are split into modules. No change in findings or API.
+- SECURITY.md said that releases have a provenance attestation. Those up to 1.7.2 do not, because they were published from a maintainer's machine; the release workflow now publishes with it.
+
 ## [1.7.2] - 2026-12-24
 
 ### Fixed

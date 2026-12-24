@@ -1,13 +1,13 @@
-import { normalizeSourceArtifact } from './sarif';
-import { safeReactSource, stripControlChars } from './text-safety';
-import { isClsOverThreshold, type LayoutVerdictOptions } from './verdict';
+import type { LayoutReport, ReactSourceInfo } from "../types";
 import {
+  type BaselineKnownFindings,
   collectBaselineKnownFindings,
   isKnownBaselineFinding,
-  type BaselineKnownFindings,
-} from './baseline';
-import type { LayoutReportSetDiff } from './diff';
-import type { LayoutReport, ReactSourceInfo } from '../types';
+} from "./baseline";
+import type { LayoutReportSetDiff } from "./diff";
+import { normalizeSourceArtifact } from "./source-artifact";
+import { safeReactSource, stripControlChars } from "./text-safety";
+import { isClsOverThreshold, type LayoutVerdictOptions } from "./verdict";
 
 /**
  * Options for `formatGitHubAnnotations`.
@@ -20,7 +20,7 @@ export interface GitHubAnnotationsOptions {
    * `::error`, the rest (opt-in a11y categories, latent stacking traps, sub-threshold CLS) as
    * `::warning` / `::notice`.
    */
-  failOn?: LayoutVerdictOptions['failOn'];
+  failOn?: LayoutVerdictOptions["failOn"];
   /**
    * Repository root used to turn absolute React debug file paths into repo-relative `file=`
    * properties (so annotations attach to the changed file in the PR diff). Defaults to none.
@@ -39,7 +39,7 @@ export interface GitHubAnnotationsOptions {
   baseline?: LayoutReportSetDiff;
 }
 
-type AnnotationLevel = 'error' | 'warning' | 'notice';
+type AnnotationLevel = "error" | "warning" | "notice";
 
 interface Annotation {
   level: AnnotationLevel;
@@ -50,20 +50,20 @@ interface Annotation {
 
 /** Escapes the message part of a GitHub workflow command. */
 function escapeData(value: string): string {
-  return stripControlChars(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  return stripControlChars(value).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 }
 
 /** Escapes a `key=value` property of a GitHub workflow command. */
 function escapeProperty(value: string): string {
-  return escapeData(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
+  return escapeData(value).replace(/:/g, "%3A").replace(/,/g, "%2C");
 }
 
 function fileProperties(rawSource: ReactSourceInfo | undefined, srcRoot?: string): string {
   const source = safeReactSource(rawSource);
-  if (!source?.fileName) return '';
+  if (!source?.fileName) return "";
   const artifact = normalizeSourceArtifact(source.fileName, srcRoot);
   // Only repository-relative paths can be mapped onto the PR diff.
-  if (artifact.uriBaseId !== '%SRCROOT%') return '';
+  if (artifact.uriBaseId !== "%SRCROOT%") return "";
   let file: string;
   try {
     file = decodeURIComponent(artifact.uri);
@@ -71,13 +71,13 @@ function fileProperties(rawSource: ReactSourceInfo | undefined, srcRoot?: string
     file = artifact.uri;
   }
   const parts = [`file=${escapeProperty(file)}`];
-  if (typeof source.lineNumber === 'number' && source.lineNumber > 0) {
+  if (typeof source.lineNumber === "number" && source.lineNumber > 0) {
     parts.push(`line=${source.lineNumber}`);
   }
-  if (typeof source.columnNumber === 'number' && source.columnNumber > 0) {
+  if (typeof source.columnNumber === "number" && source.columnNumber > 0) {
     parts.push(`col=${source.columnNumber}`);
   }
-  return parts.join(',');
+  return parts.join(",");
 }
 
 function collect(
@@ -89,7 +89,7 @@ function collect(
   const maxCls = options.maxCls ?? 0.1;
   const vp = `${report.viewport.width}x${report.viewport.height}`;
   const out: Annotation[] = [];
-  const fails = (enabled: boolean): AnnotationLevel => (enabled ? 'error' : 'warning');
+  const fails = (enabled: boolean): AnnotationLevel => (enabled ? "error" : "warning");
 
   for (const item of report.overflow) {
     out.push({
@@ -108,14 +108,14 @@ function collect(
     });
   }
   for (const item of report.stacking) {
-    const latent = item.severity === 'low';
+    const latent = item.severity === "low";
     out.push({
       level:
         failOn.stacking === false
-          ? 'warning'
+          ? "warning"
           : latent && failOn.latentStacking !== true
-            ? 'notice'
-            : 'error',
+            ? "notice"
+            : "error",
       title: `layout-scan z-index trap (${vp})`,
       message: `${item.message} Fix: ${item.suggestedFix}`,
       reactSource: item.reactSource,
@@ -124,7 +124,7 @@ function collect(
   const clsFails = failOn.cls !== false && isClsOverThreshold(report.clsTotal, maxCls);
   for (const item of report.cls) {
     out.push({
-      level: clsFails ? 'error' : 'notice',
+      level: clsFails ? "error" : "notice",
       title: `layout-scan CLS (${vp})`,
       message: `${item.message} Fix: ${item.suggestedFix}`,
       reactSource: item.sources[0]?.reactSource,
@@ -132,7 +132,7 @@ function collect(
   }
   for (const item of report.touchTargets ?? []) {
     out.push({
-      level: failOn.touchTargets === true ? 'error' : 'warning',
+      level: failOn.touchTargets === true ? "error" : "warning",
       title: `layout-scan touch target (${vp})`,
       message: `${item.message} Fix: ${item.suggestedFix}`,
       reactSource: item.reactSource,
@@ -140,7 +140,7 @@ function collect(
   }
   for (const item of report.contrast ?? []) {
     out.push({
-      level: failOn.contrast === true ? 'error' : 'warning',
+      level: failOn.contrast === true ? "error" : "warning",
       title: `layout-scan contrast (${vp})`,
       message: `${item.message} Fix: ${item.suggestedFix}`,
       reactSource: item.reactSource,
@@ -158,7 +158,7 @@ function collect(
     issueOrder.forEach(({ issue, cls }, i) => {
       const annotation = out[i];
       if (annotation && isKnownBaselineFinding(knownFindings, issue, vp, cls)) {
-        annotation.level = 'notice';
+        annotation.level = "notice";
         annotation.title = `${annotation.title} (baseline)`;
       }
     });
@@ -185,13 +185,15 @@ export function formatGitHubAnnotations(
 ): string {
   const list = Array.isArray(reports) ? reports : [reports];
   const max =
-    typeof options.maxAnnotations === 'number' &&
+    typeof options.maxAnnotations === "number" &&
     Number.isFinite(options.maxAnnotations) &&
     options.maxAnnotations >= 1
       ? Math.floor(options.maxAnnotations)
       : 50;
 
-  const knownFindings = options.baseline ? collectBaselineKnownFindings(options.baseline) : undefined;
+  const knownFindings = options.baseline
+    ? collectBaselineKnownFindings(options.baseline)
+    : undefined;
   const all = list.flatMap((report) => collect(report, options, knownFindings));
   // Stable sort: errors first, keeping detector order within a level.
   const sorted = all
@@ -201,7 +203,7 @@ export function formatGitHubAnnotations(
 
   const lines = sorted.slice(0, max).map((a) => {
     const file = fileProperties(a.reactSource, options.srcRoot);
-    const props = [file, `title=${escapeProperty(a.title)}`].filter(Boolean).join(',');
+    const props = [file, `title=${escapeProperty(a.title)}`].filter(Boolean).join(",");
     return `::${a.level} ${props}::${escapeData(a.message)}`;
   });
 
@@ -210,5 +212,5 @@ export function formatGitHubAnnotations(
       `::notice title=layout-scan::${escapeData(`${sorted.length - max} more finding(s) omitted; use --format sarif or json for the full report.`)}`,
     );
   }
-  return lines.join('\n');
+  return lines.join("\n");
 }

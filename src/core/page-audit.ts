@@ -1,50 +1,51 @@
-import { redactUrlCredentials, sanitizeErrorText, sanitizePageValue, toSingleLine } from './text-safety';
-import engineSource from 'virtual:layout-scan-engine-source';
-import type { PageAuditInput } from './engine';
-import type { LayoutReport, PageLike, PlaywrightAuditOptions } from '../types';
+import engineSource from "virtual:layout-scan-engine-source";
+import type { LayoutReport, PageLike, PlaywrightAuditOptions } from "../types";
+import type { PageAuditInput } from "./engine/audit-page";
+import {
+  redactUrlCredentials,
+  sanitizeErrorText,
+  sanitizePageValue,
+  toSingleLine,
+} from "./text-safety";
 
 export type { PageAuditInput };
 
-/** Global name assigned by the build-time IIFE bundle of `createLayoutEngine` (see scripts/engine-source.mjs). */
-const ENGINE_GLOBAL_NAME = '__layoutScanEngineModule';
+/** Global name assigned by the build-time IIFE bundle of `./engine` (see scripts/engine-source.mjs). */
+const ENGINE_GLOBAL_NAME = "__layoutScanEngineModule";
 
 /** Default DOM traversal depth for page audits. */
 export const DEFAULT_PAGE_AUDIT_MAX_DEPTH = 200;
 
-let cachedBrowserEvaluator:
-  | ((input: PageAuditInput) => Promise<LayoutReport>)
-  | null = null;
+let cachedBrowserEvaluator: ((input: PageAuditInput) => Promise<LayoutReport>) | null = null;
 
 function buildEvaluatorBody(): string {
   if (
-    typeof engineSource !== 'string' ||
+    typeof engineSource !== "string" ||
     !engineSource.includes(ENGINE_GLOBAL_NAME) ||
-    !engineSource.includes('auditPageInBrowser')
+    !engineSource.includes("auditPageInBrowser")
   ) {
     throw new Error(
-      '[layout-scan] The prebuilt browser audit engine is missing or corrupted. Reinstall `layout-scan` (and do not post-process its dist files).',
+      "[layout-scan] The prebuilt browser audit engine is missing or corrupted. Reinstall `layout-scan` (and do not post-process its dist files).",
     );
   }
-  return `${engineSource}\nreturn ${ENGINE_GLOBAL_NAME}.createLayoutEngine().auditPageInBrowser(input);`;
+  return `${engineSource}\nreturn ${ENGINE_GLOBAL_NAME}.auditPageInBrowser(input);`;
 }
 
 /**
  * Returns a 100% self-contained browser evaluation function built from a build-time IIFE bundle
- * of `createLayoutEngine`, so Playwright/Puppeteer `page.evaluate(fn, arg)` and CDP
+ * of `./engine`, so Playwright/Puppeteer `page.evaluate(fn, arg)` and CDP
  * `Runtime.evaluate` share the exact single-source detector engine. Because the browser code is
  * a prebuilt string, it is immune to consumer minification or coverage instrumentation of
  * `layout-scan`'s own module code.
  */
-export function getBrowserPageEvaluator(): (
-  input: PageAuditInput,
-) => Promise<LayoutReport> {
+export function getBrowserPageEvaluator(): (input: PageAuditInput) => Promise<LayoutReport> {
   if (cachedBrowserEvaluator) {
     return cachedBrowserEvaluator;
   }
 
   let fn: (input: PageAuditInput) => Promise<LayoutReport>;
   try {
-    fn = new Function('input', buildEvaluatorBody()) as (
+    fn = new Function("input", buildEvaluatorBody()) as (
       input: PageAuditInput,
     ) => Promise<LayoutReport>;
   } catch (error) {
@@ -88,102 +89,112 @@ export function toPageAuditInput(options: PlaywrightAuditOptions = {}): PageAudi
 }
 
 /** Expected type of a field; a trailing `?` marks an optional one. */
-type FieldType = 'string' | 'number' | 'string?' | 'number?' | 'boolean?';
+type FieldType = "string" | "number" | "string?" | "number?" | "boolean?";
 type Shape = { [key: string]: FieldType | Shape | [Shape] };
 
-const TEXT = { message: 'string', suggestedFix: 'string' } as const;
-const RECT = { x: 'number', y: 'number', width: 'number', height: 'number' } as const;
+const TEXT = { message: "string", suggestedFix: "string" } as const;
+const RECT = { x: "number", y: "number", width: "number", height: "number" } as const;
 
 /** Every field that a formatter, the diff or the overlay reads. Keep in sync with `src/types.ts`. */
 const ISSUE_SHAPES = {
   overflow: {
     ...TEXT,
-    selector: 'string',
-    kind: 'string?',
-    direction: 'string',
-    overflowPx: 'number',
-    viewportWidth: 'number',
-    rect: { left: 'number', right: 'number', width: 'number' },
+    selector: "string",
+    kind: "string?",
+    direction: "string",
+    overflowPx: "number",
+    viewportWidth: "number",
+    rect: { left: "number", right: "number", width: "number" },
   },
   sticky: {
     ...TEXT,
-    selector: 'string',
-    reason: 'string',
-    blockingSelector: 'string?',
-    overflowProperty: 'string?',
-    overflowValue: 'string?',
+    selector: "string",
+    reason: "string",
+    blockingSelector: "string?",
+    overflowProperty: "string?",
+    overflowValue: "string?",
   },
   stacking: {
     ...TEXT,
-    selector: 'string',
-    severity: 'string?',
-    zIndex: 'number',
-    trappedBySelector: 'string',
-    trappedByReason: 'string',
-    trappedByProperty: 'string',
-    trappedByValue: 'string',
-    trappedByZIndex: 'string',
-    competitorSelector: 'string?',
+    selector: "string",
+    severity: "string?",
+    zIndex: "number",
+    trappedBySelector: "string",
+    trappedByReason: "string",
+    trappedByProperty: "string",
+    trappedByValue: "string",
+    trappedByZIndex: "string",
+    competitorSelector: "string?",
     // here `zIndex` is the computed CSS value, e.g. 'auto'
-    stackingChain: [{ selector: 'string', zIndex: 'string', reason: 'string', property: 'string', value: 'string' }],
+    stackingChain: [
+      {
+        selector: "string",
+        zIndex: "string",
+        reason: "string",
+        property: "string",
+        value: "string",
+      },
+    ],
   },
   cls: {
     ...TEXT,
-    value: 'number',
-    startTime: 'number',
-    sources: [{ selector: 'string', dx: 'number', dy: 'number', previousRect: RECT, currentRect: RECT }],
+    value: "number",
+    startTime: "number",
+    sources: [
+      { selector: "string", dx: "number", dy: "number", previousRect: RECT, currentRect: RECT },
+    ],
   },
   touchTargets: {
     ...TEXT,
-    selector: 'string',
-    severity: 'string',
-    width: 'number',
-    height: 'number',
-    minRequired: 'number',
-    crowded: 'boolean?',
-    spacingException: 'boolean?',
-    nearestNeighborSelector: 'string?',
-    nearestNeighborGapPx: 'number?',
+    selector: "string",
+    severity: "string",
+    width: "number",
+    height: "number",
+    minRequired: "number",
+    crowded: "boolean?",
+    spacingException: "boolean?",
+    nearestNeighborSelector: "string?",
+    nearestNeighborGapPx: "number?",
   },
   contrast: {
     ...TEXT,
-    selector: 'string',
-    foregroundColor: 'string',
-    backgroundColor: 'string',
-    suggestedColor: 'string',
-    contrastRatio: 'number',
-    requiredRatio: 'number',
-    fontSizePx: 'number',
-    isLargeText: 'boolean?',
-    textSample: 'string?',
+    selector: "string",
+    foregroundColor: "string",
+    backgroundColor: "string",
+    suggestedColor: "string",
+    contrastRatio: "number",
+    requiredRatio: "number",
+    fontSizePx: "number",
+    isLargeText: "boolean?",
+    textSample: "string?",
   },
 } satisfies Record<string, Shape>;
 
 /** Lists that `LayoutReport` declares optional (reports of 1.3 and custom `PageLike` objects). */
-const OPTIONAL_LISTS = ['touchTargets', 'contrast'];
+const OPTIONAL_LISTS = ["touchTargets", "contrast"];
 
 const REPORT_SHAPE: Shape = {
-  url: 'string',
-  timestamp: 'number',
-  viewport: { width: 'number', height: 'number' },
-  clsTotal: 'number',
-  totalIssues: 'number',
-  omittedContentOverflows: 'number?',
+  url: "string",
+  timestamp: "number",
+  viewport: { width: "number", height: "number" },
+  clsTotal: "number",
+  totalIssues: "number",
+  omittedContentOverflows: "number?",
   ...Object.fromEntries(Object.entries(ISSUE_SHAPES).map(([name, shape]) => [name, [shape]])),
 };
 
 function matchesShape(value: unknown, shape: FieldType | Shape | [Shape]): boolean {
-  if (typeof shape === 'string') {
-    if (shape.endsWith('?')) {
+  if (typeof shape === "string") {
+    if (shape.endsWith("?")) {
       if (value === undefined) return true;
       return matchesShape(value, shape.slice(0, -1) as FieldType);
     }
-    return shape === 'number' ? Number.isFinite(value) : typeof value === shape;
+    return shape === "number" ? Number.isFinite(value) : typeof value === shape;
   }
   if (Array.isArray(shape)) {
     return Array.isArray(value) && value.every((item) => matchesShape(item, shape[0]));
   }
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== "object") return false;
   return Object.entries(shape).every(([key, type]) =>
     matchesShape((value as Record<string, unknown>)[key], type),
   );
@@ -199,11 +210,11 @@ function matchesShape(value: unknown, shape: FieldType | Shape | [Shape]): boole
 export function toTrustedReport(raw: unknown): LayoutReport {
   const report = sanitizePageValue(raw);
   const withLists =
-    report && typeof report === 'object'
+    report && typeof report === "object"
       ? { ...Object.fromEntries(OPTIONAL_LISTS.map((name) => [name, []])), ...report }
       : report;
   if (!matchesShape(withLists, REPORT_SHAPE)) {
-    throw new Error('[layout-scan] Browser evaluation returned an invalid layout report.');
+    throw new Error("[layout-scan] Browser evaluation returned an invalid layout report.");
   }
   return Object.fromEntries(
     Object.entries(report as object).filter(([key]) => Object.hasOwn(REPORT_SHAPE, key)),
@@ -231,7 +242,7 @@ export async function evaluatePageWithPageLike(
     if (error instanceof Error) {
       try {
         error.message = sanitizeErrorText(error.message);
-        if (typeof error.stack === 'string') error.stack = sanitizeErrorText(error.stack);
+        if (typeof error.stack === "string") error.stack = sanitizeErrorText(error.stack);
       } catch {
         throw new Error(sanitizeErrorText(String(error.message)));
       }
@@ -241,7 +252,7 @@ export async function evaluatePageWithPageLike(
   }
   const report = toTrustedReport(raw);
 
-  if ((!report.url || report.url === 'about:blank') && typeof page.url === 'function') {
+  if ((!report.url || report.url === "about:blank") && typeof page.url === "function") {
     const pageUrl = page.url();
     if (pageUrl) {
       report.url = redactUrlCredentials(toSingleLine(pageUrl));

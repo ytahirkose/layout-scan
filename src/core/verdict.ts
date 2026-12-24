@@ -1,4 +1,4 @@
-import type { LayoutReport, StackingIssue } from '../types';
+import type { LayoutReport, StackingIssue } from "../types";
 
 /**
  * Options controlling which `LayoutReport` findings count as blocking failures.
@@ -36,7 +36,7 @@ export function isClsOverThreshold(clsTotal: number, maxCls = 0.1): boolean {
 }
 
 function isBlockingStackingIssue(issue: StackingIssue, includeLatent: boolean): boolean {
-  return includeLatent || issue.severity !== 'low';
+  return includeLatent || issue.severity !== "low";
 }
 
 /**

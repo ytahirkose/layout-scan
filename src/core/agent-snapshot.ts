@@ -1,26 +1,21 @@
-import { safeReactSource, toSingleLine } from './text-safety';
-import type { LayoutReport, ReactSourceInfo } from '../types';
+import type { LayoutReport, ReactSourceInfo } from "../types";
+import { safeReactSource, toSingleLine } from "./text-safety";
 
 export type AgentSnapshotCategory =
-  | 'cls'
-  | 'overflow'
-  | 'sticky'
-  | 'stacking'
-  | 'touchTargets'
-  | 'contrast';
+  "cls" | "overflow" | "sticky" | "stacking" | "touchTargets" | "contrast";
 
 export interface AgentSnapshotOptions {
   /** Maximum number of top issues included per category. Defaults to `5`. */
   maxPerCategory?: number;
   /** Output format: ultra-compact `'text'` (default) or minified `'json'`. */
-  format?: 'text' | 'json';
+  format?: "text" | "json";
   /** Include raw element bounding rects (`rect` / `previousRect` / `currentRect`). Defaults to `false`. */
   includeRects?: boolean;
 }
 
 export interface AgentSnapshotIssueItem {
   selector: string;
-  severity: 'error' | 'warning' | 'note';
+  severity: "error" | "warning" | "note";
   summary: string;
   fix: string;
   react?: string;
@@ -47,7 +42,7 @@ export interface AgentSnapshot {
   truncated: Partial<Record<AgentSnapshotCategory, number>>;
 }
 
-const SEVERITY_RANK: Record<'error' | 'warning' | 'note', number> = {
+const SEVERITY_RANK: Record<"error" | "warning" | "note", number> = {
   error: 0,
   warning: 1,
   note: 2,
@@ -57,8 +52,8 @@ function formatCompactReact(rawSource?: ReactSourceInfo): string | undefined {
   const source = safeReactSource(rawSource);
   if (!source) return undefined;
   const loc = source.fileName
-    ? ` ${source.fileName}${typeof source.lineNumber === 'number' ? `:${source.lineNumber}` : ''}`
-    : '';
+    ? ` ${source.fileName}${typeof source.lineNumber === "number" ? `:${source.lineNumber}` : ""}`
+    : "";
   return `<${source.componentName}>${loc}`;
 }
 
@@ -82,9 +77,7 @@ function buildAgentSnapshot(
 ): AgentSnapshot {
   const rawMax = options.maxPerCategory;
   const maxPerCategory =
-    typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 1
-      ? Math.floor(rawMax)
-      : 5;
+    typeof rawMax === "number" && Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : 5;
   const includeRects = options.includeRects === true;
 
   const touchList = report.touchTargets ?? [];
@@ -93,32 +86,38 @@ function buildAgentSnapshot(
   const byCategory: Record<AgentSnapshotCategory, AgentSnapshotIssueItem[]> = {
     overflow: report.overflow.map((item) => ({
       selector: item.selector,
-      severity: 'error',
-      summary: `+${item.overflowPx}px ${item.kind === 'content' ? 'content' : item.kind === 'document' ? 'document' : item.direction}`,
+      severity: "error",
+      summary: `+${item.overflowPx}px ${item.kind === "content" ? "content" : item.kind === "document" ? "document" : item.direction}`,
       fix: item.suggestedFix,
-      ...(formatCompactReact(item.reactSource) ? { react: formatCompactReact(item.reactSource) } : {}),
+      ...(formatCompactReact(item.reactSource)
+        ? { react: formatCompactReact(item.reactSource) }
+        : {}),
       ...(includeRects ? { rect: { ...item.rect } } : {}),
     })),
     sticky: report.sticky.map((item) => ({
       selector: item.selector,
-      severity: 'warning',
+      severity: "warning",
       summary: item.blockingSelector ? `${item.reason}(${item.blockingSelector})` : item.reason,
       fix: item.suggestedFix,
-      ...(formatCompactReact(item.reactSource) ? { react: formatCompactReact(item.reactSource) } : {}),
+      ...(formatCompactReact(item.reactSource)
+        ? { react: formatCompactReact(item.reactSource) }
+        : {}),
     })),
     stacking: report.stacking.map((item) => ({
       selector: item.selector,
-      severity: item.severity === 'high' ? 'error' : item.severity === 'low' ? 'note' : 'warning',
+      severity: item.severity === "high" ? "error" : item.severity === "low" ? "note" : "warning",
       summary: `z:${item.zIndex} trapped=${item.trappedBySelector}(${item.trappedByProperty}:${item.trappedByValue})`,
       fix: item.suggestedFix,
-      ...(formatCompactReact(item.reactSource) ? { react: formatCompactReact(item.reactSource) } : {}),
+      ...(formatCompactReact(item.reactSource)
+        ? { react: formatCompactReact(item.reactSource) }
+        : {}),
     })),
     cls: report.cls.map((item) => {
       const primary = item.sources[0];
       return {
-        selector: primary?.selector ?? 'document',
-        severity: item.value >= 0.1 ? 'error' : 'warning',
-        summary: `cls=${item.value.toFixed(3)}${primary ? ` dy=${primary.dy}` : ''}`,
+        selector: primary?.selector ?? "document",
+        severity: item.value >= 0.1 ? "error" : "warning",
+        summary: `cls=${item.value.toFixed(3)}${primary ? ` dy=${primary.dy}` : ""}`,
         fix: item.suggestedFix,
         ...(primary && formatCompactReact(primary.reactSource)
           ? { react: formatCompactReact(primary.reactSource) }
@@ -142,41 +141,45 @@ function buildAgentSnapshot(
     touchTargets: touchList.map((item) => ({
       selector: item.selector,
       severity: item.severity,
-      summary: `${item.width}x${item.height}<${item.minRequired}${item.crowded ? ` crowded(${item.nearestNeighborGapPx}px)` : ''}`,
+      summary: `${item.width}x${item.height}<${item.minRequired}${item.crowded ? ` crowded(${item.nearestNeighborGapPx}px)` : ""}`,
       fix: item.suggestedFix,
-      ...(formatCompactReact(item.reactSource) ? { react: formatCompactReact(item.reactSource) } : {}),
+      ...(formatCompactReact(item.reactSource)
+        ? { react: formatCompactReact(item.reactSource) }
+        : {}),
       ...(includeRects ? { rect: { width: item.width, height: item.height } } : {}),
     })),
     contrast: contrastList.map((item) => ({
       selector: item.selector,
-      severity: item.contrastRatio < 3 ? 'error' : 'warning',
+      severity: item.contrastRatio < 3 ? "error" : "warning",
       summary: `${item.contrastRatio.toFixed(2)}<${item.requiredRatio} ${item.foregroundColor}/${item.backgroundColor}->${item.suggestedColor}`,
       fix: item.suggestedFix,
-      ...(formatCompactReact(item.reactSource) ? { react: formatCompactReact(item.reactSource) } : {}),
+      ...(formatCompactReact(item.reactSource)
+        ? { react: formatCompactReact(item.reactSource) }
+        : {}),
     })),
   };
 
   let errorCount = 0;
   let warningCount = 0;
   let noteCount = 0;
-  const topIssues: AgentSnapshot['topIssues'] = {};
-  const truncated: AgentSnapshot['truncated'] = {};
+  const topIssues: AgentSnapshot["topIssues"] = {};
+  const truncated: AgentSnapshot["truncated"] = {};
 
   const order: AgentSnapshotCategory[] = [
-    'overflow',
-    'sticky',
-    'stacking',
-    'cls',
-    'touchTargets',
-    'contrast',
+    "overflow",
+    "sticky",
+    "stacking",
+    "cls",
+    "touchTargets",
+    "contrast",
   ];
 
   for (const cat of order) {
     const list = byCategory[cat];
     if (list.length === 0) continue;
     for (const item of list) {
-      if (item.severity === 'error') errorCount++;
-      else if (item.severity === 'warning') warningCount++;
+      if (item.severity === "error") errorCount++;
+      else if (item.severity === "warning") warningCount++;
       else noteCount++;
     }
     const { kept, dropped } = sortAndCap(list, maxPerCategory);
@@ -184,7 +187,7 @@ function buildAgentSnapshot(
     if (dropped > 0) truncated[cat] = dropped;
   }
   const omittedContent = report.omittedContentOverflows;
-  if (typeof omittedContent === 'number' && Number.isFinite(omittedContent) && omittedContent > 0) {
+  if (typeof omittedContent === "number" && Number.isFinite(omittedContent) && omittedContent > 0) {
     truncated.overflow = (truncated.overflow ?? 0) + Math.floor(omittedContent);
   }
 
@@ -211,8 +214,8 @@ function buildAgentSnapshot(
   };
 }
 
-function severityTag(severity: 'error' | 'warning' | 'note'): string {
-  return severity === 'error' ? 'err' : severity === 'warning' ? 'warn' : 'note';
+function severityTag(severity: "error" | "warning" | "note"): string {
+  return severity === "error" ? "err" : severity === "warning" ? "warn" : "note";
 }
 
 /**
@@ -226,12 +229,14 @@ export function formatAgentSnapshot(
 ): string {
   const snapshot = buildAgentSnapshot(report, options);
 
-  if (options.format === 'json') {
+  if (options.format === "json") {
     return JSON.stringify(snapshot);
   }
 
   if (snapshot.counts.total === 0) {
-    return toSingleLine(`url: ${snapshot.url} | vp: ${snapshot.viewport} | cls: ${snapshot.cls.toFixed(3)} | total: 0 (clean)`);
+    return toSingleLine(
+      `url: ${snapshot.url} | vp: ${snapshot.viewport} | cls: ${snapshot.cls.toFixed(3)} | total: 0 (clean)`,
+    );
   }
 
   const lines: string[] = [
@@ -240,12 +245,12 @@ export function formatAgentSnapshot(
   ];
 
   const labels: Array<[AgentSnapshotCategory, string]> = [
-    ['overflow', 'overflow'],
-    ['sticky', 'sticky'],
-    ['stacking', 'stacking'],
-    ['cls', 'cls'],
-    ['touchTargets', 'touchTargets'],
-    ['contrast', 'contrast'],
+    ["overflow", "overflow"],
+    ["sticky", "sticky"],
+    ["stacking", "stacking"],
+    ["cls", "cls"],
+    ["touchTargets", "touchTargets"],
+    ["contrast", "contrast"],
   ];
 
   for (const [key, label] of labels) {
@@ -253,8 +258,8 @@ export function formatAgentSnapshot(
     if (!items || items.length === 0) continue;
     lines.push(`${label} (${snapshot.counts[key]}):`);
     for (const item of items) {
-      const reactPart = item.react ? ` ${item.react}` : '';
-      const rectPart = item.rect ? ` rect=${JSON.stringify(item.rect)}` : '';
+      const reactPart = item.react ? ` ${item.react}` : "";
+      const rectPart = item.rect ? ` rect=${JSON.stringify(item.rect)}` : "";
       lines.push(
         `  - [${severityTag(item.severity)}] ${item.selector} ${item.summary}${reactPart}${rectPart} | fix: ${item.fix}`,
       );
@@ -265,5 +270,5 @@ export function formatAgentSnapshot(
     }
   }
 
-  return lines.map((line) => toSingleLine(line)).join('\n');
+  return lines.map((line) => toSingleLine(line)).join("\n");
 }

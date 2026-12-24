@@ -1,10 +1,10 @@
-import type { LayoutReport } from '../types';
+import type { LayoutReport } from "../types";
 
-export const ANNOTATION_OVERLAY_ID = '__layout-scan-screenshot-overlay';
+export const ANNOTATION_OVERLAY_ID = "__layout-scan-screenshot-overlay";
 
 export interface AnnotationOverlayItem {
   index: number;
-  category: 'overflow' | 'sticky' | 'stacking';
+  category: "overflow" | "sticky" | "stacking";
   color: string;
   background: string;
   selector: string;
@@ -32,9 +32,9 @@ export function buildAnnotationOverlayInput(
   for (const issue of report.overflow) {
     items.push({
       index: index++,
-      category: 'overflow',
-      color: '#ef4444',
-      background: 'rgba(239, 68, 68, 0.12)',
+      category: "overflow",
+      color: "#ef4444",
+      background: "rgba(239, 68, 68, 0.12)",
       selector: issue.selector,
       label: `overflow +${issue.overflowPx}px`,
     });
@@ -43,9 +43,9 @@ export function buildAnnotationOverlayInput(
   for (const issue of report.sticky) {
     items.push({
       index: index++,
-      category: 'sticky',
-      color: '#f59e0b',
-      background: 'rgba(245, 158, 11, 0.12)',
+      category: "sticky",
+      color: "#f59e0b",
+      background: "rgba(245, 158, 11, 0.12)",
       selector: issue.blockingSelector || issue.selector,
       fallbackSelector: issue.selector,
       label: `sticky (${issue.reason})`,
@@ -55,9 +55,9 @@ export function buildAnnotationOverlayInput(
   for (const issue of report.stacking) {
     items.push({
       index: index++,
-      category: 'stacking',
-      color: '#8b5cf6',
-      background: 'rgba(139, 92, 246, 0.12)',
+      category: "stacking",
+      color: "#8b5cf6",
+      background: "rgba(139, 92, 246, 0.12)",
       selector: issue.selector,
       fallbackSelector: issue.trappedBySelector,
       label: `z-trap (${issue.trappedByProperty})`,
@@ -75,9 +75,7 @@ export function buildAnnotationOverlayInput(
  * Self-contained DOM injector evaluated inside Playwright or CDP browser contexts
  * to render numbered issue boxes and pill badges prior to taking a screenshot.
  */
-export function injectAnnotationOverlayInBrowser(
-  input: AnnotationOverlayInput,
-): number {
+export function injectAnnotationOverlayInBrowser(input: AnnotationOverlayInput): number {
   const existing = document.getElementById(input.overlayId);
   if (existing) {
     existing.remove();
@@ -88,14 +86,14 @@ export function injectAnnotationOverlayInBrowser(
     return 0;
   }
 
-  const overlay = document.createElement('div');
+  const overlay = document.createElement("div");
   overlay.id = input.overlayId;
-  overlay.setAttribute('data-layout-scan-ignore', 'true');
-  overlay.style.position = input.fullPage ? 'absolute' : 'fixed';
-  overlay.style.top = '0';
-  overlay.style.left = '0';
-  overlay.style.pointerEvents = 'none';
-  overlay.style.zIndex = '2147483647';
+  overlay.setAttribute("data-layout-scan-ignore", "true");
+  overlay.style.position = input.fullPage ? "absolute" : "fixed";
+  overlay.style.top = "0";
+  overlay.style.left = "0";
+  overlay.style.pointerEvents = "none";
+  overlay.style.zIndex = "2147483647";
 
   if (input.fullPage) {
     const docEl = document.documentElement;
@@ -104,7 +102,7 @@ export function injectAnnotationOverlayInBrowser(
     overlay.style.width = `${width}px`;
     overlay.style.height = `${height}px`;
   } else {
-    overlay.style.inset = '0';
+    overlay.style.inset = "0";
   }
 
   // Resolves plain selectors and `host >>> inner` open-shadow-root selectors emitted by the engine.
@@ -150,38 +148,37 @@ export function injectAnnotationOverlayInBrowser(
     const boxWidth = Math.max(Math.round(rect.width), 16);
     const boxHeight = Math.max(Math.round(rect.height), 16);
 
-    const box = document.createElement('div');
-    box.setAttribute('data-layout-scan-overlay-item', String(item.index));
-    box.setAttribute('data-layout-scan-category', item.category);
-    box.setAttribute('data-layout-scan-color', item.color);
-    box.style.position = 'absolute';
+    const box = document.createElement("div");
+    box.setAttribute("data-layout-scan-overlay-item", String(item.index));
+    box.setAttribute("data-layout-scan-category", item.category);
+    box.setAttribute("data-layout-scan-color", item.color);
+    box.style.position = "absolute";
     box.style.left = `${boxLeft}px`;
     box.style.top = `${boxTop}px`;
     box.style.width = `${boxWidth}px`;
     box.style.height = `${boxHeight}px`;
     box.style.border = `2px solid ${item.color}`;
     box.style.background = item.background;
-    box.style.boxSizing = 'border-box';
-    box.style.borderRadius = '4px';
-    box.style.pointerEvents = 'none';
+    box.style.boxSizing = "border-box";
+    box.style.borderRadius = "4px";
+    box.style.pointerEvents = "none";
 
-    const badge = document.createElement('span');
-    badge.setAttribute('data-layout-scan-badge', String(item.index));
+    const badge = document.createElement("span");
+    badge.setAttribute("data-layout-scan-badge", String(item.index));
     badge.textContent = `#${item.index} ${item.label}`;
-    badge.style.position = 'absolute';
-    badge.style.top = boxTop >= 22 ? '-20px' : '2px';
-    badge.style.left = '0';
-    badge.style.padding = '1px 7px';
-    badge.style.borderRadius = '9999px';
+    badge.style.position = "absolute";
+    badge.style.top = boxTop >= 22 ? "-20px" : "2px";
+    badge.style.left = "0";
+    badge.style.padding = "1px 7px";
+    badge.style.borderRadius = "9999px";
     badge.style.background = item.color;
-    badge.style.color = '#ffffff';
-    badge.style.fontFamily =
-      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-    badge.style.fontSize = '11px';
-    badge.style.fontWeight = '700';
-    badge.style.lineHeight = '16px';
-    badge.style.whiteSpace = 'nowrap';
-    badge.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.35)';
+    badge.style.color = "#ffffff";
+    badge.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    badge.style.fontSize = "11px";
+    badge.style.fontWeight = "700";
+    badge.style.lineHeight = "16px";
+    badge.style.whiteSpace = "nowrap";
+    badge.style.boxShadow = "0 2px 6px rgba(0, 0, 0, 0.35)";
 
     box.appendChild(badge);
     overlay.appendChild(box);
@@ -218,7 +215,7 @@ export function getInjectAnnotationOverlayExpression(
  * Builds a CDP `Runtime.evaluate` expression that removes the annotation overlay.
  */
 export function getRemoveAnnotationOverlayExpression(
-  overlayId = ANNOTATION_OVERLAY_ID,
+  overlayId: string = ANNOTATION_OVERLAY_ID,
 ): string {
   return `(${removeAnnotationOverlayInBrowser.toString()})(${JSON.stringify(overlayId)})`;
 }

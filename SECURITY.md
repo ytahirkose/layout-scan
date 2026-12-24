@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.7.x` (latest `1.7.2`) | Yes |
+| `1.7.x` (latest `1.7.3`) | Yes |
 | `1.6.x` | Security fixes only |
 | `1.5.x` | Security fixes only |
 | `< 1.5.0` | No (upgrade to `1.7.x`) |
@@ -80,9 +80,9 @@ Include the affected `layout-scan` version, reproduction steps, and potential im
 - `get_ci_guard` embeds the target URL with `JSON.stringify` after validating it as an http(s)/file URL, so generated test code cannot be broken out of.
 
 ### 4. Browser Evaluation Engine
-- In-page Playwright/CDP audits execute a build-time bundled IIFE of `src/core/engine.ts` (`virtual:layout-scan-engine-source`) serialized with `JSON.stringify` arguments; no untrusted strings are concatenated into executable JS.
+- In-page Playwright/CDP audits execute a build-time bundled IIFE of `src/core/engine/` (`virtual:layout-scan-engine-source`) serialized with `JSON.stringify` arguments; no untrusted strings are concatenated into executable JS.
 - Only read-only geometry, computed style, text sample, and React fiber metadata are inspected. `layout-scan` never transmits telemetry or page data to any external server.
 
 ## Release integrity
 
-Releases are published from GitHub Actions (`.github/workflows/publish.yml`, manual and dry-run by default) with npm trusted publishing (OIDC) and provenance; see `RELEASING.md`. Verify an installed release with `npm audit signatures`. Releases up to `1.6.1` were published without provenance (1.6.1 was published before trusted publishing was configured).
+Releases are built and published by GitHub Actions (`.github/workflows/release.yml`) with npm trusted publishing (OIDC), without an npm token; see `RELEASING.md`. Such a version has a provenance attestation, which `npm audit signatures` verifies. Versions up to `1.7.2` were published from a maintainer's machine and have none.

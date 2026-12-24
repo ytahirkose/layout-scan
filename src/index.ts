@@ -1,72 +1,61 @@
-import { formatForAgent, type FormatForAgentOptions } from './core/agent-format';
+import { type FormatForAgentOptions, formatForAgent } from "./core/agent-format";
 import {
-  formatAgentSnapshot,
   type AgentSnapshot,
   type AgentSnapshotCategory,
   type AgentSnapshotIssueItem,
   type AgentSnapshotOptions,
-} from './core/agent-snapshot';
+  formatAgentSnapshot,
+} from "./core/agent-snapshot";
 import {
+  type BaselineCompareOptions,
+  type BaselineVerdict,
+  compareWithBaseline,
+  parseBaselineReports,
+} from "./core/baseline";
+import {
+  type DiffCategoryResult,
+  type DiffLayoutReportsOptions,
   diffLayoutReports,
   diffLayoutReportsByViewport,
   formatDiffForAgent,
-  type DiffCategoryResult,
-  type DiffLayoutReportsOptions,
   type LayoutReportDiff,
   type LayoutReportSetDiff,
-} from './core/diff';
-import {
-  compareWithBaseline,
-  parseBaselineReports,
-  type BaselineCompareOptions,
-  type BaselineVerdict,
-} from './core/baseline';
-import {
-  formatGitHubAnnotations,
-  type GitHubAnnotationsOptions,
-} from './core/github-annotations';
-import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
-import {
-  formatSarif,
-  type FormatSarifOptions,
-  type SarifLevel,
-  type SarifLocation,
-  type SarifLog,
-  type SarifMessage,
-  type SarifResult,
-  type SarifRule,
-  type SarifRuleId,
-  type SarifRun,
-} from './core/sarif';
-import {
-  extractReactSource,
-  getSelectorPath,
-  isBrowser,
-  isIgnoredElement,
-  isVisibleElement,
-} from './core/dom';
-import { layoutEngine } from './core/engine';
-import {
-  computeClsScore,
-  observeLayoutShifts,
-  type ObserveLayoutShiftsOptions,
-} from './detectors/cls';
-import { findLowContrastElements } from './detectors/contrast';
-import { findOverflowElements } from './detectors/overflow';
-import {
-  diagnoseStackingContext,
-  findTrappedZIndexElements,
-  getStackingContextReason,
-} from './detectors/stacking';
-import { findBrokenSticky } from './detectors/sticky';
-import { findSmallTouchTargets } from './detectors/touch-target';
-import { mountHud } from './overlay/hud';
+} from "./core/diff";
+import { computeClsScore } from "./core/engine/cls";
+import { findLowContrastElements } from "./core/engine/contrast";
+import { isBrowser } from "./core/engine/dom";
+import { isIgnoredElement } from "./core/engine/ignore";
+import { type ObserveLayoutShiftsOptions, observeLayoutShifts } from "./core/engine/observe-cls";
+import { findOverflowElements } from "./core/engine/overflow";
+import { extractReactSource } from "./core/engine/react-source";
+import { scanLayoutSync } from "./core/engine/scan";
+import { getSelectorPath } from "./core/engine/selectors";
+import { findTrappedZIndexElements } from "./core/engine/stacking";
+import { diagnoseStackingContext, getStackingContextReason } from "./core/engine/stacking-context";
+import { findBrokenSticky } from "./core/engine/sticky";
+import { findSmallTouchTargets } from "./core/engine/touch-target";
+import { isVisibleElement } from "./core/engine/visibility";
+import { formatGitHubAnnotations, type GitHubAnnotationsOptions } from "./core/github-annotations";
+import { formatGitHubPrComment, type GitHubPrCommentOptions } from "./core/pr-comment";
+import { formatSarif } from "./core/sarif";
+import type {
+  FormatSarifOptions,
+  SarifLevel,
+  SarifLocation,
+  SarifLog,
+  SarifMessage,
+  SarifResult,
+  SarifRule,
+  SarifRuleId,
+  SarifRun,
+} from "./core/sarif-types";
 import {
   countBlockingIssues,
   isLayoutReportFailing,
   type LayoutVerdictOptions,
-} from './core/verdict';
-import type { ClsIssue, LayoutReport, LayoutScanOptions } from './types';
+} from "./core/verdict";
+import { mountHud } from "./overlay/hud";
+import type { ClsIssue, LayoutReport, LayoutScanOptions } from "./types";
 
 let activeCleanup: (() => void) | null = null;
 
@@ -78,14 +67,17 @@ function buildReport(
   clsHistory: ClsIssue[],
   clsTotalOverride?: number,
 ): LayoutReport {
-  return layoutEngine.scanLayoutSync(options, clsHistory, true, clsTotalOverride);
+  return scanLayoutSync(options, clsHistory, true, clsTotalOverride);
 }
 
 /**
  * Incremental Core Web Vitals session-window CLS (1s gap / 5s window) so live sessions can drop
  * old shift objects without changing the reported maximum.
  */
-function createClsAccumulator(): { add: (value: number, startTime: number) => void; max: () => number } {
+function createClsAccumulator(): {
+  add: (value: number, startTime: number) => void;
+  max: () => number;
+} {
   let maxSession = 0;
   let sessionValue = 0;
   let sessionFirst = 0;
@@ -181,7 +173,7 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
 
   const scheduleClsRefresh = () => {
     if (clsRafId !== null || clsFallbackTimer !== null) return;
-    if (typeof requestAnimationFrame === 'function') {
+    if (typeof requestAnimationFrame === "function") {
       clsRafId = requestAnimationFrame(flushClsBatch);
     } else {
       clsFallbackTimer = setTimeout(flushClsBatch, 16);
@@ -213,17 +205,17 @@ export function startLayoutScan(options: LayoutScanOptions = {}): () => void {
     resizeTimer = setTimeout(refresh, 120);
   };
 
-  window.addEventListener('resize', onResize);
+  window.addEventListener("resize", onResize);
 
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
-    window.removeEventListener('resize', onResize);
+    window.removeEventListener("resize", onResize);
     if (resizeTimer) {
       clearTimeout(resizeTimer);
       resizeTimer = null;
     }
-    if (clsRafId !== null && typeof cancelAnimationFrame === 'function') {
+    if (clsRafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(clsRafId);
       clsRafId = null;
     }
@@ -254,11 +246,56 @@ export function stopLayoutScan(): void {
   }
 }
 
+export type {
+  ClsIssue,
+  ClsRectSnapshot,
+  ClsSourceInfo,
+  ContrastIssue,
+  LayoutReport,
+  LayoutScanOptions,
+  OverflowIssue,
+  PageLike,
+  PageScreenshotOptions,
+  PlaywrightAuditOptions,
+  ReactSourceInfo,
+  StackingContextInfo,
+  StackingDiagnosis,
+  StackingIssue,
+  StickyFailureReason,
+  StickyIssue,
+  TouchTargetIssue,
+} from "./types";
+
+export type {
+  AgentSnapshot,
+  AgentSnapshotCategory,
+  AgentSnapshotIssueItem,
+  AgentSnapshotOptions,
+  BaselineCompareOptions,
+  BaselineVerdict,
+  DiffCategoryResult,
+  DiffLayoutReportsOptions,
+  FormatForAgentOptions,
+  FormatSarifOptions,
+  GitHubAnnotationsOptions,
+  GitHubPrCommentOptions,
+  LayoutReportDiff,
+  LayoutReportSetDiff,
+  LayoutVerdictOptions,
+  ObserveLayoutShiftsOptions,
+  SarifLevel,
+  SarifLocation,
+  SarifLog,
+  SarifMessage,
+  SarifResult,
+  SarifRule,
+  SarifRuleId,
+  SarifRun,
+};
 export {
   compareWithBaseline,
-  countBlockingIssues,
-  isLayoutReportFailing,
   computeClsScore,
+  countBlockingIssues,
   diagnoseStackingContext,
   diffLayoutReports,
   diffLayoutReportsByViewport,
@@ -278,54 +315,8 @@ export {
   getStackingContextReason,
   isBrowser,
   isIgnoredElement,
+  isLayoutReportFailing,
   isVisibleElement,
   observeLayoutShifts,
   parseBaselineReports,
 };
-
-export type {
-  AgentSnapshot,
-  AgentSnapshotCategory,
-  AgentSnapshotIssueItem,
-  AgentSnapshotOptions,
-  BaselineCompareOptions,
-  BaselineVerdict,
-  DiffCategoryResult,
-  DiffLayoutReportsOptions,
-  FormatForAgentOptions,
-  ObserveLayoutShiftsOptions,
-  FormatSarifOptions,
-  GitHubAnnotationsOptions,
-  GitHubPrCommentOptions,
-  LayoutReportDiff,
-  LayoutReportSetDiff,
-  LayoutVerdictOptions,
-  SarifLevel,
-  SarifLocation,
-  SarifLog,
-  SarifMessage,
-  SarifResult,
-  SarifRule,
-  SarifRuleId,
-  SarifRun,
-};
-
-export type {
-  ClsIssue,
-  ClsRectSnapshot,
-  ClsSourceInfo,
-  ContrastIssue,
-  LayoutReport,
-  LayoutScanOptions,
-  OverflowIssue,
-  PageLike,
-  PageScreenshotOptions,
-  PlaywrightAuditOptions,
-  ReactSourceInfo,
-  StackingContextInfo,
-  StackingDiagnosis,
-  StackingIssue,
-  StickyFailureReason,
-  StickyIssue,
-  TouchTargetIssue,
-} from './types';

@@ -1,32 +1,29 @@
-import { formatForAgent } from './core/agent-format';
+import { formatForAgent } from "./core/agent-format";
 import {
-  compareWithBaseline,
-  parseBaselineReports,
   type BaselineCompareOptions,
   type BaselineVerdict,
-} from './core/baseline';
-import {
-  formatGitHubAnnotations,
-  type GitHubAnnotationsOptions,
-} from './core/github-annotations';
-import { evaluatePageWithPageLike } from './core/page-audit';
-import { formatGitHubPrComment, type GitHubPrCommentOptions } from './core/pr-comment';
-import {
-  countBlockingIssues,
-  isLayoutReportFailing,
-  type LayoutVerdictOptions,
-} from './core/verdict';
+  compareWithBaseline,
+  parseBaselineReports,
+} from "./core/baseline";
+import { formatGitHubAnnotations, type GitHubAnnotationsOptions } from "./core/github-annotations";
+import { evaluatePageWithPageLike } from "./core/page-audit";
+import { formatGitHubPrComment, type GitHubPrCommentOptions } from "./core/pr-comment";
 import {
   buildAnnotationOverlayInput,
   injectAnnotationOverlayInBrowser,
   removeAnnotationOverlayInBrowser,
-} from './core/screenshot-overlay';
+} from "./core/screenshot-overlay";
+import {
+  countBlockingIssues,
+  isLayoutReportFailing,
+  type LayoutVerdictOptions,
+} from "./core/verdict";
 import type {
   LayoutReport,
   PageLike,
   PageScreenshotOptions,
   PlaywrightAuditOptions,
-} from './types';
+} from "./types";
 
 /** Findings listed per category in `expectNoLayoutBugs` failure messages. */
 const EXPECT_MESSAGE_MAX_PER_CATEGORY = 25;
@@ -92,7 +89,7 @@ export async function captureAnnotatedScreenshot(
   outputPath?: string,
   options: CaptureAnnotatedScreenshotOptions = {},
 ): Promise<Uint8Array | null> {
-  if (typeof page.screenshot !== 'function') {
+  if (typeof page.screenshot !== "function") {
     return null;
   }
 
@@ -100,7 +97,7 @@ export async function captureAnnotatedScreenshot(
   await page.evaluate(injectAnnotationOverlayInBrowser, overlayInput);
 
   try {
-    const screenshotOptions: PageScreenshotOptions = { type: 'png' };
+    const screenshotOptions: PageScreenshotOptions = { type: "png" };
     if (outputPath) {
       screenshotOptions.path = outputPath;
     }
@@ -122,6 +119,19 @@ export async function captureAnnotatedScreenshot(
   }
 }
 
+export type {
+  LayoutReport,
+  PageLike,
+  PageScreenshotOptions,
+  PlaywrightAuditOptions,
+} from "./types";
+export type {
+  BaselineCompareOptions,
+  BaselineVerdict,
+  GitHubAnnotationsOptions,
+  GitHubPrCommentOptions,
+  LayoutVerdictOptions,
+};
 export {
   compareWithBaseline,
   countBlockingIssues,
@@ -130,16 +140,3 @@ export {
   isLayoutReportFailing,
   parseBaselineReports,
 };
-export type {
-  BaselineCompareOptions,
-  BaselineVerdict,
-  GitHubAnnotationsOptions,
-  GitHubPrCommentOptions,
-  LayoutVerdictOptions,
-};
-export type {
-  LayoutReport,
-  PageLike,
-  PageScreenshotOptions,
-  PlaywrightAuditOptions,
-} from './types';

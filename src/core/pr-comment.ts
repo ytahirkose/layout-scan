@@ -1,12 +1,8 @@
-import { redactUrlCredentials, toSingleLine } from './text-safety';
-import { formatForAgent } from './agent-format';
-import type { BaselineVerdict } from './baseline';
-import {
-  countBlockingIssues,
-  isLayoutReportFailing,
-  type LayoutVerdictOptions,
-} from './verdict';
-import type { LayoutReport } from '../types';
+import type { LayoutReport } from "../types";
+import { formatForAgent } from "./agent-format";
+import type { BaselineVerdict } from "./baseline";
+import { redactUrlCredentials, toSingleLine } from "./text-safety";
+import { countBlockingIssues, isLayoutReportFailing, type LayoutVerdictOptions } from "./verdict";
 
 /**
  * Configuration options for `formatGitHubPrComment`.
@@ -17,7 +13,7 @@ export interface GitHubPrCommentOptions {
   /** Maximum allowed CLS session score before marking a viewport as failed. Defaults to `0.1`. */
   maxCls?: number;
   /** Optional category failure overrides (e.g. `{ touchTargets: true, contrast: true }`). */
-  failOn?: LayoutVerdictOptions['failOn'];
+  failOn?: LayoutVerdictOptions["failOn"];
   /**
    * Optional screenshot image URL embedded as `![Layout Scan](screenshotUrl)`. Must be reachable
    * from GitHub (e.g. an uploaded artifact/CDN URL); a local file path renders as a broken image.
@@ -72,10 +68,14 @@ function sanitizeImageUrl(rawUrl: string): string | null {
   if (!cleaned) return null;
   try {
     const parsed = new URL(cleaned);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       return null;
     }
-    return parsed.href.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/</g, '%3C').replace(/>/g, '%3E');
+    return parsed.href
+      .replace(/\(/g, "%28")
+      .replace(/\)/g, "%29")
+      .replace(/</g, "%3C")
+      .replace(/>/g, "%3E");
   } catch {
     return null;
   }
@@ -85,26 +85,26 @@ function pickSafeCodeFence(content: string): string {
   let maxRun = 2;
   let current = 0;
   for (let i = 0; i < content.length; i++) {
-    if (content[i] === '`') {
+    if (content[i] === "`") {
       current++;
       if (current > maxRun) maxRun = current;
     } else {
       current = 0;
     }
   }
-  return '`'.repeat(maxRun + 1);
+  return "`".repeat(maxRun + 1);
 }
 
 function isReportFailed(
   report: LayoutReport,
   maxCls: number,
-  failOn?: LayoutVerdictOptions['failOn'],
+  failOn?: LayoutVerdictOptions["failOn"],
 ): boolean {
   return isLayoutReportFailing(report, { maxCls, failOn });
 }
 
 function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /**
@@ -117,7 +117,7 @@ export function formatGitHubPrComment(
   options: GitHubPrCommentOptions = {},
 ): string {
   const reportList = Array.isArray(reports) ? reports : [reports];
-  const title = sanitizeInlineText(options.title ?? '') || 'layout-scan';
+  const title = sanitizeInlineText(options.title ?? "") || "layout-scan";
   const maxCls = options.maxCls ?? 0.1;
   const failOn = options.failOn;
 
@@ -125,7 +125,9 @@ export function formatGitHubPrComment(
     return `## ⚠️ ${title} — No Reports\n\nNo layout audit reports were provided.`;
   }
 
-  const targetUrl = sanitizeInlineCode(redactUrlCredentials(options.url || reportList[0]?.url || ''));
+  const targetUrl = sanitizeInlineCode(
+    redactUrlCredentials(options.url || reportList[0]?.url || ""),
+  );
   const baseline = options.baseline;
   const baselineUpdated = !baseline && options.baselineUpdated === true;
   const baselineEntryFor = (report: LayoutReport, index: number) => {
@@ -165,18 +167,18 @@ export function formatGitHubPrComment(
   }
   metaParts.push(`**Max CLS:** \`${maxCls}\``);
   metaParts.push(
-    `**Summary:** ${plural(totalIssues, 'issue')} across ${plural(reportList.length, 'viewport')}${informational > 0 ? ` (+${informational} informational)` : ''}`,
+    `**Summary:** ${plural(totalIssues, "issue")} across ${plural(reportList.length, "viewport")}${informational > 0 ? ` (+${informational} informational)` : ""}`,
   );
   if (baseline) {
     metaParts.push(
-      `**Baseline:** ${plural(baseline.newBlockingIssues, 'new blocking issue')} (known findings are tolerated)`,
+      `**Baseline:** ${plural(baseline.newBlockingIssues, "new blocking issue")} (known findings are tolerated)`,
     );
   } else if (baselineUpdated) {
     metaParts.push(
-      `**Baseline:** updated; ${plural(totalIssues, 'current blocking issue')} recorded as known`,
+      `**Baseline:** updated; ${plural(totalIssues, "current blocking issue")} recorded as known`,
     );
   }
-  lines.push('', metaParts.join(' · '));
+  lines.push("", metaParts.join(" · "));
 
   const showA11yColumns =
     failOn?.touchTargets === true ||
@@ -185,17 +187,17 @@ export function formatGitHubPrComment(
       (report) => (report.touchTargets?.length ?? 0) > 0 || (report.contrast?.length ?? 0) > 0,
     );
 
-  const newHeader = baseline ? ' New |' : '';
-  const newAlign = baseline ? ' ---: |' : '';
+  const newHeader = baseline ? " New |" : "";
+  const newAlign = baseline ? " ---: |" : "";
   if (showA11yColumns) {
     lines.push(
-      '',
+      "",
       `| Viewport | CLS | Overflow | Sticky | Stacking | Touch | Contrast |${newHeader} Status |`,
       `| --- | ---: | ---: | ---: | ---: | ---: | ---: |${newAlign} --- |`,
     );
   } else {
     lines.push(
-      '',
+      "",
       `| Viewport | CLS | Overflow | Sticky | Stacking |${newHeader} Status |`,
       `| --- | ---: | ---: | ---: | ---: |${newAlign} --- |`,
     );
@@ -207,8 +209,8 @@ export function formatGitHubPrComment(
       ? (entry?.newBlockingIssues ?? 0) > 0
       : isReportFailed(report, maxCls, failOn);
     const viewportLabel = `${Number(report.viewport.width)}x${Number(report.viewport.height)}`;
-    const statusLabel = failed ? (baselineUpdated ? '📝 Recorded' : '❌ Fail') : '✅ Pass';
-    const newCell = baseline ? ` ${entry?.newBlockingIssues ?? 0} |` : '';
+    const statusLabel = failed ? (baselineUpdated ? "📝 Recorded" : "❌ Fail") : "✅ Pass";
+    const newCell = baseline ? ` ${entry?.newBlockingIssues ?? 0} |` : "";
     if (showA11yColumns) {
       lines.push(
         `| ${viewportLabel} | ${Number(report.clsTotal).toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} | ${report.touchTargets?.length ?? 0} | ${report.contrast?.length ?? 0} |${newCell} ${statusLabel} |`,
@@ -223,50 +225,55 @@ export function formatGitHubPrComment(
   const safeScreenshotUrl = options.screenshotUrl ? sanitizeImageUrl(options.screenshotUrl) : null;
   const screenshotArtifactName = options.screenshotArtifactName
     ? sanitizeInlineCode(options.screenshotArtifactName)
-    : '';
+    : "";
   if (safeScreenshotUrl) {
-    lines.push('', `![Layout Scan](${safeScreenshotUrl})`);
+    lines.push("", `![Layout Scan](${safeScreenshotUrl})`);
   } else if (screenshotArtifactName) {
-    lines.push('', `📎 Annotated screenshot saved as build artifact \`${screenshotArtifactName}\`.`);
+    lines.push(
+      "",
+      `📎 Annotated screenshot saved as build artifact \`${screenshotArtifactName}\`.`,
+    );
   }
 
   const fullDiagnostics = reportList
     .map((report) => formatForAgent(report, { maxPerCategory: options.maxPerCategory }))
-    .join('\n\n');
+    .join("\n\n");
   const fence = pickSafeCodeFence(fullDiagnostics);
   const rawMaxChars = options.maxChars;
   const maxChars =
-    typeof rawMaxChars === 'number' && Number.isFinite(rawMaxChars)
+    typeof rawMaxChars === "number" && Number.isFinite(rawMaxChars)
       ? Math.max(MIN_MAX_COMMENT_CHARS, Math.floor(rawMaxChars))
       : DEFAULT_MAX_COMMENT_CHARS;
-  const informationalSuffix = informational > 0 ? `, ${informational} informational` : '';
+  const informationalSuffix = informational > 0 ? `, ${informational} informational` : "";
   const detailsSummary = anyFailed
-    ? `Agent CSS Fixes & Diagnostics (${plural(totalIssues, 'issue')}${informationalSuffix})`
-    : `Layout Scan Diagnostics (${plural(totalIssues, 'issue')}${informationalSuffix})`;
+    ? `Agent CSS Fixes & Diagnostics (${plural(totalIssues, "issue")}${informationalSuffix})`
+    : `Layout Scan Diagnostics (${plural(totalIssues, "issue")}${informationalSuffix})`;
 
-  const head = lines.join('\n');
+  const head = lines.join("\n");
   const wrapperLength =
-    head.length + `\n\n<details>\n<summary>${detailsSummary}</summary>\n\n${fence}text\n\n${fence}\n\n</details>`.length;
+    head.length +
+    `\n\n<details>\n<summary>${detailsSummary}</summary>\n\n${fence}text\n\n${fence}\n\n</details>`
+      .length;
   let agentDiagnostics = fullDiagnostics;
   if (wrapperLength + agentDiagnostics.length > maxChars) {
     const notice = `\n... diagnostics truncated (${fullDiagnostics.length} chars total) to fit the GitHub comment size limit; use --format json or sarif for the full report.`;
     const budget = Math.max(0, maxChars - wrapperLength - notice.length);
     const cut = fullDiagnostics.slice(0, budget);
-    const lastNewline = cut.lastIndexOf('\n');
+    const lastNewline = cut.lastIndexOf("\n");
     agentDiagnostics = `${lastNewline > 0 ? cut.slice(0, lastNewline) : cut}${notice}`;
   }
 
   lines.push(
-    '',
-    '<details>',
+    "",
+    "<details>",
     `<summary>${detailsSummary}</summary>`,
-    '',
+    "",
     `${fence}text`,
     agentDiagnostics,
     fence,
-    '',
-    '</details>',
+    "",
+    "</details>",
   );
 
-  return lines.join('\n');
+  return lines.join("\n");
 }
