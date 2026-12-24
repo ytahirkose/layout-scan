@@ -23,8 +23,8 @@ This package provides deterministic CSS geometry, CLS, and WCAG touch-target/con
 
 ```bash
 npm run typecheck    # tsc --noEmit
-npm run lint         # eslint src
-npm run build        # tsup (ESM + CJS + d.ts/d.cts + dist/cli.cjs)
+npm run lint         # biome lint (src, scripts, test, configs); npm run lint:fix applies safe fixes
+npm run build        # tsdown (ESM + CJS + d.ts/d.cts + dist/cli.cjs)
 npm test             # vitest run (build first so dist/cli.cjs symlink check tests the package version)
 npm run test:e2e     # real-browser CLI/MCP tests against test/fixtures (needs build + local Chrome/Edge; skips otherwise)
 node dist/cli.cjs --version
@@ -37,5 +37,5 @@ node dist/cli.cjs --version
 - **`src/core/baseline.ts`**: `compareWithBaseline` / `parseBaselineReports` (new-findings-only verdict built on `diffLayoutReportsByViewport` + `countBlockingIssues`).
 - **`src/core/github-annotations.ts`**: `formatGitHubAnnotations` (workflow-command escaping: `%`, CR, LF in data; additionally `:` and `,` in properties).
 - **`src/cli.ts`**: `check` CLI + zero-dep stdio MCP server (`audit_url`, `get_layout_snapshot`, `get_ci_guard`). Keep URL policy guards identical on `audit_url` and `get_layout_snapshot` (pre-navigation `checkMcpUrlPolicy`, the browser-wide egress proxy in `src/core/egress-proxy.ts` plus `createRequestGuard` (`src/core/host-allowlist.ts`) via CDP `Fetch` interception — every paused request must be answered — AND post-navigation `checkMcpFinalUrls`), and keep every tool's `annotations` truthful (`readOnlyHint: true`).
-- **Page-controlled text** (React component/file names, selectors) must go through `src/core/text-safety.ts` (`toSingleLine`, `safeReactSource`) before reaching any output format; generated code must embed values with `JSON.stringify`.
+- **Page-controlled text** (React component/file names, selectors) must go through `src/core/text-safety.ts` (`toSingleLine`, `safeReactSource`) before reaching any output format, and a whole report returned by the page through `toTrustedReport` (`src/core/page-audit.ts`), which also checks its shape; URLs that are printed or written go through `redactUrlCredentials`; generated code must embed values with `JSON.stringify`.
 - **Public `.d.ts` / `.d.cts` invariant**: Never leak Node-only types (`Buffer`, `BufferEncoding`, `NodeJS.Timeout`) into `src/index.ts`, `src/playwright.ts`, or `src/types.ts`.

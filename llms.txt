@@ -1,4 +1,4 @@
-# layout-scan (v1.6.4)
+# layout-scan (v1.7.0)
 
 > Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 
@@ -104,7 +104,7 @@
 - Broken `position: sticky` detector (`ancestor-overflow` for `hidden` & non-scrolling `auto`/`scroll`, `missing-inset`, axis-aware `no-scroll-room`; never flags `overflow: clip`)
 - Horizontal overflow radar (box, text-content (long URLs/words, `pre`/`code`/`table`) and unexplained document overflow; `window.scrollX`-aware, `<html>` `overflow-x: hidden|clip` clip check, `position: fixed` containing-block accuracy, descendant deduplication, `CSS.escape` Tailwind selectors)
 - Touch target size detector (WCAG 2.2 SC 2.5.8: `'error'` when `< 24px` and the 24px-circle spacing exception fails (`crowded`), `'warning'` when `< minTouchTargetPx` or `< 24px` but well spaced (`spacingException: true`); inline links inside sentences and visually hidden `.sr-only` elements are exempt)
-- WCAG 2.1/2.2 color contrast detector (zero-dep `rgb()`/`rgba()`/`rgb(r g b / a)`/hex/`transparent`/CSS named colors, ancestor alpha compositing over the page canvas (white, or the browser's dark `Canvas` when the page opts into `color-scheme: dark`), gradient/image bailout, deterministic compliant `suggestedColor` hex fix)
+- WCAG 2.1/2.2 color contrast detector (zero-dep `rgb()`/`rgba()`/`rgb(r g b / a)`/hex/`oklch`/`oklab`/`lch`/`lab`/`color(srgb|display-p3)`/`transparent`/CSS named colors, ancestor alpha compositing over the page canvas (white, or the browser's dark `Canvas` when the page opts into `color-scheme: dark`), gradient/image bailout, deterministic compliant `suggestedColor` hex fix)
 - Token-efficient `formatAgentSnapshot(report, { format: 'text' | 'json', maxPerCategory, includeRects })` and MCP tool `get_layout_snapshot`
 - SARIF 2.1.0 export (`layout-scan/overflow`, `layout-scan/broken-sticky`, `layout-scan/trapped-z-index`, `layout-scan/cls`, `layout-scan/touch-target`, `layout-scan/contrast`) with `%SRCROOT%` normalization and `partialFingerprints`
 - Real Chromium `PerformanceObserver({ type: 'layout-shift', buffered: true })` + React 19 `_debugStack` & React 18 `_debugSource` fiber attribution

@@ -221,7 +221,6 @@ describe.skipIf(!runnable)('hostile page strings (finding 4)', () => {
     for (const format of ['agent', 'github', 'pr-comment', 'json']) {
       const res = await run(['check', `${base}/hostile`, '--mobile', '--format', format]);
       expect(res.code, format).toBe(1);
-      // eslint-disable-next-line no-control-regex
       const controls = res.stdout.replace(/[\n\r]/g, '').match(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/g);
       expect(controls, format).toBeNull();
       if (format === 'json') {
@@ -233,7 +232,6 @@ describe.skipIf(!runnable)('hostile page strings (finding 4)', () => {
 });
 
 describe.skipIf(!runnable)('hostile page errors (round 3, M1)', () => {
-  // eslint-disable-next-line no-control-regex
   const unsafe = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u{e0000}-\u{e007f}]/u;
   it('a page that throws escape/bidi/tag text from inside the audit cannot reach stderr raw', async () => {
     const res = await run(['check', `${base}/throws`, '--mobile']);

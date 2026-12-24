@@ -36,8 +36,8 @@ export interface DetailedStackingDiagnosis {
   diagnosis: StackingDiagnosis;
   trappedByElement: Element | null;
   fixedCaptor: { info: StackingContextInfo; element: Element } | null;
-  /** Stacking context element enclosing `trappedByElement` (`null` = root stacking context). */
-  outerContextElement?: Element | null;
+  /** Elements of `diagnosis.stackingChain`, innermost first. */
+  chainElements?: Element[];
 }
 
 /** @internal Sibling statistics of one parent node, used to build short unique selectors. */
@@ -82,14 +82,12 @@ export interface RawLayoutShiftEntry extends PerformanceEntry {
  */
 export function createLayoutEngine() {
   const DEFAULT_MAX_DEPTH = 200;
-  const COMPETITOR_SEARCH_BUDGET = 4000;
   const WCAG_AA_TOUCH_TARGET_PX = 24;
   const DEFAULT_MOBILE_TOUCH_TARGET_PX = 44;
   const MOBILE_TABLET_MAX_WIDTH = 1024;
   const MAX_CROWDING_INTERACTIVE_COUNT = 2000;
   const INTERACTIVE_SELECTOR =
     'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])';
-  const FORM_CONTROL_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA']);
   const SKIP_CONTRAST_TAGS = new Set(['OPTION', 'OPTGROUP', 'INPUT', 'SELECT', 'TEXTAREA', 'IMG', 'VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'HR', 'BR']);
 
   // Compact CSS Color 4 named color table (lowercase name -> 6-digit hex).
@@ -119,6 +117,13 @@ export function createLayoutEngine() {
     'inline-flex',
     'grid',
     'inline-grid',
+  ]);
+
+  const TABLE_PART_DISPLAYS = new Set([
+    'table-row',
+    'table-row-group',
+    'table-header-group',
+    'table-footer-group',
   ]);
 
   const HORIZONTAL_CLIP_VALUES = new Set(['hidden', 'clip', 'auto', 'scroll']);
@@ -152,7 +157,13 @@ export function createLayoutEngine() {
       displayProp: 'view-transition-name',
       reason: 'view-transition-name creates a stacking context',
     },
+    { props: ['offset-path'], displayProp: 'offset-path', reason: 'offset-path creates a stacking context' },
   ];
+
+  /** These do not apply to non-replaced inline boxes (`<span style="transform: ...">` does nothing). */
+  const TRANSFORM_PROPS = new Set(['transform', 'translate', 'scale', 'rotate', 'perspective', 'offset-path']);
+  const REPLACED_TAGS = new Set(['IMG', 'VIDEO', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'SVG', 'INPUT']);
+  const CONTENT_VISIBILITY_CONTAINED = new Set(['auto', 'hidden']);
 
   const FIXED_CAPTOR_PROPS = new Set([
     'transform',
@@ -164,6 +175,9 @@ export function createLayoutEngine() {
     'perspective',
     'contain',
     'will-change',
+    'offset-path',
+    'content-visibility',
+    'transform-style',
   ]);
 
   const ROOT_ISOLATION_SELECTOR =
@@ -210,7 +224,7 @@ export function createLayoutEngine() {
 
   /** Returns the shadow host when `node` is the top of an open/closed shadow tree. */
   const getShadowHost = (node: Node | null | undefined): Element | null => {
-    if (!node || node.nodeType !== 11) return null;
+    if (node?.nodeType !== 11) return null;
     const host = (node as ShadowRoot).host;
     return host && host.nodeType === 1 ? host : null;
   };
@@ -527,7 +541,7 @@ export function createLayoutEngine() {
 
   // React fiber data lives on page-controlled DOM objects: any script on the audited page can
   // forge it. Never trust its types or contents (newlines would inject lines into agent/CI logs).
-  // eslint-disable-next-line no-control-regex
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters to remove
   const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
 
   const sanitizePageText = (value: unknown, maxLength: number): string | undefined => {
@@ -763,7 +777,7 @@ export function createLayoutEngine() {
 
       // Open shadow roots (closed roots report `shadowRoot === null` and stay opaque).
       const shadow = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
-      if (shadow && shadow.children) {
+      if (shadow?.children) {
         const shadowChildren = shadow.children;
         for (let i = shadowChildren.length - 1; i >= 0; i--) {
           const child = shadowChildren[i];
@@ -811,6 +825,9 @@ export function createLayoutEngine() {
       return false;
     }
   };
+
+  const isNonReplacedInline = (el: Element, style: CSSStyleDeclaration): boolean =>
+    readStyleProperty(style, 'display') === 'inline' && !REPLACED_TAGS.has(el.tagName.toUpperCase());
 
   const getStackingContextReason = (
     el: Element,
@@ -876,7 +893,9 @@ export function createLayoutEngine() {
       }
     }
 
+    const skipTransforms = isNonReplacedInline(el, style);
     for (const rule of NON_NONE_STACKING_PROPS) {
+      if (skipTransforms && TRANSFORM_PROPS.has(rule.displayProp)) continue;
       for (const prop of rule.props) {
         const value = readStyleProperty(style, prop);
         if (value && value !== 'none') {
@@ -904,6 +923,16 @@ export function createLayoutEngine() {
         reason: `contain: ${contain} creates a stacking context`,
         property: 'contain',
         value: contain,
+      };
+    }
+
+    // Paint containment (computed `contain` stays `none`).
+    const contentVisibility = readStyleProperty(style, 'content-visibility');
+    if (CONTENT_VISIBILITY_CONTAINED.has(contentVisibility)) {
+      return {
+        reason: `content-visibility: ${contentVisibility} creates a stacking context`,
+        property: 'content-visibility',
+        value: contentVisibility,
       };
     }
 
@@ -938,12 +967,38 @@ export function createLayoutEngine() {
     return null;
   };
 
+  const stackingReasonCache = new WeakMap<ScanContext, WeakMap<Element, StackingTrigger | null>>();
+
+  /** `getStackingContextReason` for a scan: reads about 30 properties, so it runs once per element. */
+  const getCachedStackingReason = (el: Element, ctx: ScanContext): StackingTrigger | null => {
+    let cache = stackingReasonCache.get(ctx);
+    if (!cache) {
+      cache = new WeakMap();
+      stackingReasonCache.set(ctx, cache);
+    }
+    const known = cache.get(el);
+    if (known !== undefined) return known;
+    const style = ctx.getStyle(el);
+    const parent = getComposedParent(el);
+    const trigger = style
+      ? getStackingContextReason(el, style, parent ? ctx.getStyle(parent) : null)
+      : null;
+    cache.set(el, trigger);
+    return trigger;
+  };
+
+  const isExemptRootIsolation = (el: Element, trigger: StackingTrigger): boolean =>
+    trigger.property === 'isolation' && matchesRootIsolationSelector(el);
+
   /** The property that makes an element the containing block of its `position: fixed` descendants. */
   const getFixedCaptor = (
+    el: Element,
     style: CSSStyleDeclaration,
   ): { property: string; value: string; reason: string } | null => {
+    const skipTransforms = isNonReplacedInline(el, style);
     for (const rule of NON_NONE_STACKING_PROPS) {
       if (!FIXED_CAPTOR_PROPS.has(rule.displayProp)) continue;
+      if (skipTransforms && TRANSFORM_PROPS.has(rule.displayProp)) continue;
       for (const prop of rule.props) {
         const value = readStyleProperty(style, prop);
         if (value && value !== 'none') {
@@ -954,6 +1009,21 @@ export function createLayoutEngine() {
     const contain = readStyleProperty(style, 'contain');
     if (contain && CONTAIN_STACKING_RE.test(contain)) {
       return { property: 'contain', value: contain, reason: `contain: ${contain} creates a stacking context` };
+    }
+    const contentVisibility = readStyleProperty(style, 'content-visibility');
+    if (CONTENT_VISIBILITY_CONTAINED.has(contentVisibility)) {
+      return {
+        property: 'content-visibility',
+        value: contentVisibility,
+        reason: `content-visibility: ${contentVisibility} creates a stacking context`,
+      };
+    }
+    if (!skipTransforms && readStyleProperty(style, 'transform-style') === 'preserve-3d') {
+      return {
+        property: 'transform-style',
+        value: 'preserve-3d',
+        reason: 'transform-style: preserve-3d creates a stacking context',
+      };
     }
     const willChange = readStyleProperty(style, 'will-change');
     if (willChange && WILL_CHANGE_CAPTOR_RE.test(willChange)) {
@@ -994,6 +1064,11 @@ export function createLayoutEngine() {
     return `Move/remove ${trappedBy.property}: ${trappedBy.value} on ${trappedBy.selector} (e.g. onto a leaf wrapper or ::before) or portal this z-index: ${elementZIndex} element outside ${trappedBy.selector}.`;
   };
 
+  const describeTrap = (selector: string, zIndex: string, trap: StackingContextInfo): string =>
+    trap.numericZIndex === null
+      ? `${selector} (z-index: ${zIndex}) is trapped inside ${trap.selector} because ${trap.property}: ${trap.value} establishes a new stacking context at z-index: auto.`
+      : `${selector} (z-index: ${zIndex}) is scoped inside ${trap.selector} (z-index: ${trap.zIndex}) and cannot stack above siblings outside ${trap.selector}.`;
+
   const diagnoseStackingContextDetailed = (
     el: Element,
     ctx?: ScanContext,
@@ -1031,13 +1106,9 @@ export function createLayoutEngine() {
     while (cursor && cursor !== document.documentElement) {
       const ancStyle = scanCtx.getStyle(cursor);
       if (ancStyle) {
-        const cursorParent = getComposedParent(cursor);
-        const ancParentStyle = cursorParent ? scanCtx.getStyle(cursorParent) : null;
-        const trigger = getStackingContextReason(cursor, ancStyle, ancParentStyle);
+        const trigger = getCachedStackingReason(cursor, scanCtx);
         if (trigger) {
-          const isExemptRootIsolation =
-            trigger.property === 'isolation' && matchesRootIsolationSelector(cursor);
-          if (!isExemptRootIsolation) {
+          if (!isExemptRootIsolation(cursor, trigger)) {
             const ancZ = readStyleProperty(ancStyle, 'z-index') || 'auto';
             const ancReactSource = scanCtx.getReact(cursor);
             const info: StackingContextInfo = {
@@ -1055,7 +1126,7 @@ export function createLayoutEngine() {
             if (!fixedCaptor) {
               // Looked up separately: `trigger` is only the first reason (e.g. `position: sticky`
               // on a header whose `backdrop-filter` captures the fixed child)
-              const captor = getFixedCaptor(ancStyle);
+              const captor = getFixedCaptor(cursor, ancStyle);
               if (captor) fixedCaptor = { info: { ...info, ...captor }, element: cursor };
             }
           }
@@ -1066,7 +1137,6 @@ export function createLayoutEngine() {
 
     const trappedBy = stackingChain[0] ?? null;
     const trappedByElement = chainElements[0] ?? null;
-    const outerContextElement = chainElements[1] ?? null;
 
     if (!trappedBy) {
       return {
@@ -1085,10 +1155,7 @@ export function createLayoutEngine() {
       };
     }
 
-    const rootCause =
-      trappedBy.numericZIndex === null
-        ? `${elementSelector} (z-index: ${zIndex}) is trapped inside ${trappedBy.selector} because ${trappedBy.property}: ${trappedBy.value} establishes a new stacking context at z-index: auto.`
-        : `${elementSelector} (z-index: ${zIndex}) is scoped inside ${trappedBy.selector} (z-index: ${trappedBy.zIndex}) and cannot stack above siblings outside ${trappedBy.selector}.`;
+    const rootCause = describeTrap(elementSelector, zIndex, trappedBy);
 
     return {
       diagnosis: {
@@ -1103,7 +1170,7 @@ export function createLayoutEngine() {
       },
       trappedByElement,
       fixedCaptor,
-      outerContextElement,
+      chainElements,
     };
   };
 
@@ -1116,95 +1183,117 @@ export function createLayoutEngine() {
     return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
   };
 
+  const getEffectiveZIndex = (
+    el: Element,
+    style: CSSStyleDeclaration | null,
+    ctx: ScanContext,
+  ): number => {
+    if (!style) return 0;
+    const numeric = parseNumericZIndex(readStyleProperty(style, 'z-index'));
+    if (numeric === null) return 0;
+    const position = readStyleProperty(style, 'position');
+    if (position && position !== 'static') return numeric;
+    const parent = getComposedParent(el);
+    const parentStyle = parent ? ctx.getStyle(parent) : null;
+    const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
+    return FLEX_OR_GRID_DISPLAYS.has(parentDisplay) ? numeric : 0;
+  };
+
+  /** An element painted on its own z-index layer inside one stacking context. */
+  interface StackingParticipant {
+    el: Element;
+    zIndex: number;
+    rect: DOMRect | null;
+    /** Innermost exempt root wrapper (`#root { isolation: isolate }`) around it, if any. */
+    exemptWrapper: Element | null;
+  }
+
+  const participantsCache = new WeakMap<ScanContext, WeakMap<Element, StackingParticipant[]>>();
+
+  /**
+   * Visible elements that participate directly in the stacking context of `contextEl`, in tree
+   * order. Descendants of a nested stacking context are painted atomically with it and are left
+   * out, so all lists of one scan together hold each element at most once (linear, cached).
+   */
+  const getStackingParticipants = (contextEl: Element, ctx: ScanContext): StackingParticipant[] => {
+    let cache = participantsCache.get(ctx);
+    if (!cache) {
+      cache = new WeakMap();
+      participantsCache.set(ctx, cache);
+    }
+    const known = cache.get(contextEl);
+    if (known) return known;
+
+    const participants: StackingParticipant[] = [];
+    cache.set(contextEl, participants);
+    const stack: Array<{ el: Element; exemptWrapper: Element | null }> = [];
+    const pushChildren = (el: Element, exemptWrapper: Element | null): void => {
+      const shadow = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+      for (const list of shadow?.children ? [el.children, shadow.children] : [el.children]) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          const child = list[i];
+          if (child) stack.push({ el: child, exemptWrapper });
+        }
+      }
+    };
+
+    pushChildren(contextEl, null);
+    for (let item = stack.pop(); item; item = stack.pop()) {
+      const { el, exemptWrapper } = item;
+      if (isIgnoredElement(el)) continue;
+      const style = ctx.getStyle(el);
+      if (!style || readStyleProperty(style, 'display') === 'none') continue;
+      const trigger = getCachedStackingReason(el, ctx);
+      const position = readStyleProperty(style, 'position');
+      const isPositioned = position !== '' && position !== 'static';
+      if ((trigger || isPositioned) && isVisibleElement(el, style, ctx)) {
+        participants.push({
+          el,
+          zIndex: getEffectiveZIndex(el, style, ctx),
+          rect: ctx.getRect(el),
+          exemptWrapper,
+        });
+      }
+      if (!trigger) pushChildren(el, exemptWrapper);
+      else if (isExemptRootIsolation(el, trigger)) pushChildren(el, el);
+    }
+    return participants;
+  };
+
   /**
    * Looks for a visible element that participates in the same stacking context as `trapEl`
    * (the context enclosing the trap), paints ABOVE `trapEl` (higher effective z-index, or equal
    * z-index later in tree order), and overlaps `targetEl`. Such an element covers `targetEl` no
    * matter how large `targetEl`'s own z-index is, which is the user-visible symptom of a trap.
-   * Returns the competitor, `null` if none exists, or `'unknown'` when the search budget ran out.
+   * Only elements with a z-index below `maxZIndex` count.
    */
   const findStackingCompetitor = (
     targetEl: Element,
     trapEl: Element,
     outerEl: Element | null,
+    maxZIndex: number,
     ctx: ScanContext,
-  ): Element | null | 'unknown' => {
-    const getEffectiveZIndex = (el: Element, style: CSSStyleDeclaration | null): number => {
-      if (!style) return 0;
-      const numeric = parseNumericZIndex(readStyleProperty(style, 'z-index'));
-      if (numeric === null) return 0;
-      const position = readStyleProperty(style, 'position');
-      if (position && position !== 'static') return numeric;
-      const parent = getComposedParent(el);
-      const parentStyle = parent ? ctx.getStyle(parent) : null;
-      const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
-      return FLEX_OR_GRID_DISPLAYS.has(parentDisplay) ? numeric : 0;
-    };
-
-    const trapStyle = ctx.getStyle(trapEl);
-    const trapZ = getEffectiveZIndex(trapEl, trapStyle);
-    const targetRect = ctx.getRect(targetEl);
+  ): Element | null => {
     const searchRoot = outerEl ?? document.documentElement;
-    if (!searchRoot) return 'unknown';
-
-    const pushChildren = (stack: Element[], el: Element) => {
-      const shadow = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
-      const lists = shadow && shadow.children ? [el.children, shadow.children] : [el.children];
-      for (const list of lists) {
-        for (let i = list.length - 1; i >= 0; i--) {
-          const child = list[i];
-          if (child) stack.push(child);
-        }
-      }
-    };
-
+    const trapZ = getEffectiveZIndex(trapEl, ctx.getStyle(trapEl), ctx);
+    const targetRect = ctx.getRect(targetEl);
     const trapAncestors = new Set<Element>();
     for (let a = getComposedParent(trapEl); a; a = getComposedParent(a)) {
       trapAncestors.add(a);
       if (a === searchRoot) break;
     }
 
-    const stack: Element[] = [];
-    pushChildren(stack, searchRoot);
-    let visited = 0;
-
-    while (stack.length > 0) {
-      const cand = stack.pop();
-      if (!cand) continue;
-      if (++visited > COMPETITOR_SEARCH_BUDGET) return 'unknown';
-      if (cand === trapEl || isIgnoredElement(cand)) continue;
-
-      const style = ctx.getStyle(cand);
-      if (!style) continue;
-      const display = readStyleProperty(style, 'display');
-      if (display === 'none') continue;
-
-      const isAncestorOfTrap = trapAncestors.has(cand);
-      const candParent = getComposedParent(cand);
-      const candParentStyle = candParent ? ctx.getStyle(candParent) : null;
-      const trigger = getStackingContextReason(cand, style, candParentStyle);
-      const position = readStyleProperty(style, 'position');
-      const isPositioned = position !== '' && position !== 'static';
-
-      if (!isAncestorOfTrap && (trigger || isPositioned) && isVisibleElement(cand, style, ctx)) {
-        const candZ = getEffectiveZIndex(cand, style);
-        const docPos =
-          typeof trapEl.compareDocumentPosition === 'function'
-            ? trapEl.compareDocumentPosition(cand)
-            : 0;
-        // Bit 1 = DOCUMENT_POSITION_DISCONNECTED (e.g. across shadow trees); only trust bit 4 (FOLLOWING) when connected.
-        const isLaterInTree = (docPos & 1) === 0 && (docPos & 4) !== 0;
-        const paintsAbove = candZ > trapZ || (candZ === trapZ && isLaterInTree);
-        if (paintsAbove && rectsOverlap(ctx.getRect(cand), targetRect)) {
-          return cand;
-        }
-      }
-
-      // Descendants of a non-ancestor stacking context are painted atomically with it.
-      if (trigger && !isAncestorOfTrap) continue;
-      pushChildren(stack, cand);
+    for (const { el, zIndex, rect, exemptWrapper } of getStackingParticipants(searchRoot, ctx)) {
+      if (zIndex < trapZ || zIndex >= maxZIndex) continue;
+      if (el === trapEl || !rectsOverlap(rect, targetRect) || trapAncestors.has(el)) continue;
+      // Inside a root wrapper that does not contain the trap: painted with that wrapper.
+      if (exemptWrapper && !trapAncestors.has(exemptWrapper)) continue;
+      if (zIndex > trapZ) return el;
+      const docPos =
+        typeof trapEl.compareDocumentPosition === 'function' ? trapEl.compareDocumentPosition(el) : 0;
+      // Bit 1 = DOCUMENT_POSITION_DISCONNECTED (e.g. across shadow trees); only trust bit 4 (FOLLOWING) when connected.
+      if ((docPos & 1) === 0 && (docPos & 4) !== 0) return el;
     }
-
     return null;
   };
 
@@ -1233,7 +1322,7 @@ export function createLayoutEngine() {
     if (!isFixed && !meetsZThreshold) return null;
 
     const detailed = diagnoseStackingContextDetailed(el, ctx);
-    const { diagnosis, trappedByElement, fixedCaptor, outerContextElement } = detailed;
+    const { diagnosis, trappedByElement, fixedCaptor, chainElements = [] } = detailed;
 
     // Always report position: fixed captured by transform/filter/backdrop-filter/perspective/contain/will-change.
     if (isFixed && fixedCaptor) {
@@ -1278,20 +1367,36 @@ export function createLayoutEngine() {
 
     if (!meetsZThreshold || numericZIndex === null) return null;
 
-    const trap = diagnosis.trappedBy;
-    if (!trap) return null;
+    // Every enclosing stacking context can lose to content outside it, not only the innermost one:
+    // blame the first context that does. Only then is the trap a visible bug.
+    const chain = diagnosis.stackingChain;
+    const isUnexpectedTrap = (info: StackingContextInfo): boolean =>
+      info.numericZIndex === null || info.numericZIndex < numericZIndex;
+    let trapIndex = 0;
+    let competitor: Element | null = null;
+    for (let i = 0; i < chain.length && !competitor; i++) {
+      const info = chain[i];
+      const contextEl = chainElements[i];
+      if (!info || !contextEl || !isUnexpectedTrap(info)) continue;
+      competitor = findStackingCompetitor(
+        el,
+        contextEl,
+        chainElements[i + 1] ?? null,
+        // Outer contexts: a competitor with a higher z-index than this element would cover it
+        // without any trap too (a modal above a badge), so it is no evidence of one.
+        i === 0 ? Number.POSITIVE_INFINITY : numericZIndex,
+        ctx,
+      );
+      if (competitor) trapIndex = i;
+    }
 
-    const isUnexpectedTrap =
-      trap.numericZIndex === null || trap.numericZIndex < numericZIndex;
-    if (!isUnexpectedTrap) return null;
-
-    // Only a trap that actually loses to overlapping content outside its context is a visible bug.
-    const competitor = trappedByElement
-      ? findStackingCompetitor(el, trappedByElement, outerContextElement ?? null, ctx)
-      : 'unknown';
+    const trap = chain[trapIndex];
+    if (!trap || !isUnexpectedTrap(trap)) return null;
+    const trapElement = chainElements[trapIndex] ?? null;
+    const rootCause = trapIndex === 0 ? diagnosis.rootCause : describeTrap(diagnosis.elementSelector, zIndexRaw, trap);
+    const suggestedFix = trapIndex === 0 ? diagnosis.suggestedFix : buildStackingFix(trap, zIndexRaw, false);
     const isLatent = competitor === null;
-    const competitorSelector =
-      competitor && competitor !== 'unknown' ? ctx.getSelector(competitor) : undefined;
+    const competitorSelector = competitor ? ctx.getSelector(competitor) : undefined;
 
     const issue: StackingIssue = {
       type: 'stacking',
@@ -1308,15 +1413,15 @@ export function createLayoutEngine() {
       ...(diagnosis.reactSource ? { reactSource: diagnosis.reactSource } : {}),
       ...(trap.reactSource ? { trappedByReactSource: trap.reactSource } : {}),
       message: isLatent
-        ? `${diagnosis.rootCause} (Latent: no overlapping element outside ${trap.selector} currently paints above it.)`
+        ? `${rootCause} (Latent: no overlapping element outside ${trap.selector} currently paints above it.)`
         : competitorSelector
-          ? `${diagnosis.rootCause} It is painted beneath ${competitorSelector}.`
-          : diagnosis.rootCause,
-      suggestedFix: diagnosis.suggestedFix,
+          ? `${rootCause} It is painted beneath ${competitorSelector}.`
+          : rootCause,
+      suggestedFix,
     };
     if (includeRefs) {
       attachNonEnumerable(issue, 'elementRef', makeElementWeakRef(el));
-      attachNonEnumerable(issue, 'trappedByElementRef', makeElementWeakRef(trappedByElement));
+      attachNonEnumerable(issue, 'trappedByElementRef', makeElementWeakRef(trapElement));
     }
     return issue;
   };
@@ -1386,6 +1491,17 @@ export function createLayoutEngine() {
       if (ancStyle) {
         const { overflow, overflowX, overflowY } = readOverflowValues(ancStyle);
 
+        const canScrollY =
+          ancestor.clientHeight > 0 && ancestor.scrollHeight > ancestor.clientHeight + 1;
+        const canScrollX =
+          ancestor.clientWidth > 0 && ancestor.scrollWidth > ancestor.clientWidth + 1;
+
+        // `overflow-x: hidden; overflow-y: auto` is a working scroll panel for `top: 0`.
+        const scrollsOnStickyAxis = isHorizontalOnly
+          ? canScrollX && OVERFLOW_SCROLL_VALUES.has(overflowX)
+          : hasVerticalInset && canScrollY && OVERFLOW_SCROLL_VALUES.has(overflowY);
+        if (scrollsOnStickyAxis) break;
+
         // Check `hidden` first so browser-coerced `overflow-y: auto` from `overflow-x: hidden` blames `overflow-x: hidden`.
         let hiddenBlocker: { prop: string; val: string } | null = null;
         if (overflow === 'hidden') {
@@ -1426,11 +1542,6 @@ export function createLayoutEngine() {
           OVERFLOW_SCROLL_VALUES.has(overflow);
 
         if (hasScrollableAuto) {
-          const canScrollY =
-            ancestor.clientHeight > 0 && ancestor.scrollHeight > ancestor.clientHeight + 1;
-          const canScrollX =
-            ancestor.clientWidth > 0 && ancestor.scrollWidth > ancestor.clientWidth + 1;
-
           const worksInContainer = isHorizontalOnly
             ? canScrollX
             : hasVerticalInset
@@ -1476,8 +1587,14 @@ export function createLayoutEngine() {
       ancestor = getComposedParent(ancestor);
     }
 
-    // 3. Axis-aware no-scroll-room check inside direct parent container
-    const parent = getComposedParent(el);
+    // 3. Axis-aware no-scroll-room check inside the containing block: the parent, or the table for
+    // table cells, rows and row groups.
+    let parent = getComposedParent(el);
+    while (parent) {
+      const display = ctx.getStyle(parent);
+      if (!display || !TABLE_PART_DISPLAYS.has(readStyleProperty(display, 'display'))) break;
+      parent = getComposedParent(parent);
+    }
     if (parent && parent !== document.documentElement && parent !== document.body) {
       const stickyRect = ctx.getRect(el);
       const parentRect = ctx.getRect(parent);
@@ -1538,48 +1655,75 @@ export function createLayoutEngine() {
     return issues;
   };
 
+  /**
+   * Whether an ancestor cuts the element off inside the viewport. An ancestor only clips boxes whose
+   * containing block it is (or contains): a static `overflow: hidden` wrapper does not clip an
+   * absolutely positioned child, and nothing but a captor clips a fixed one.
+   */
   const isClippedByAncestor = (
     el: Element,
-    elIsFixed: boolean,
+    position: string,
     viewportWidth: number,
     tolerance: number,
     ctx: ScanContext,
   ): boolean => {
-    let ancestor: Element | null = getComposedParent(el);
-    let fixedContainingBlockFound = false;
+    // Position of the box still looking for its containing block ('' = the parent is enough).
+    let pending = position === 'fixed' || position === 'absolute' ? position : '';
 
-    while (ancestor) {
+    for (let ancestor = getComposedParent(el); ancestor; ancestor = getComposedParent(ancestor)) {
       const style = ctx.getStyle(ancestor);
-      if (style) {
-        const { overflowX } = readOverflowValues(style);
-        if (ancestor === document.documentElement) {
-          if (ROOT_CLIP_VALUES.has(overflowX)) {
-            return true;
-          }
-          break;
-        }
-        if (elIsFixed && !fixedContainingBlockFound && getFixedCaptor(style)) {
-          fixedContainingBlockFound = true;
-        }
-        const canClipElement = !elIsFixed || fixedContainingBlockFound;
-        if (canClipElement && HORIZONTAL_CLIP_VALUES.has(overflowX)) {
-          const ancRect = ctx.getRect(ancestor);
-          if (ancRect) {
-            const scrollX = window.scrollX || window.pageXOffset || 0;
-            const ancPos = readStyleProperty(style, 'position');
-            const offset = ancPos === 'fixed' ? 0 : scrollX;
-            const ancLeft = ancRect.left + offset;
-            const ancRight = ancRect.right + offset;
-            if (ancRight <= viewportWidth + tolerance && ancLeft >= -tolerance) {
-              return true;
-            }
-          }
+      if (!style) continue;
+      const { overflowX } = readOverflowValues(style);
+      if (ancestor === document.documentElement) return ROOT_CLIP_VALUES.has(overflowX);
+
+      const ancPos = readStyleProperty(style, 'position');
+      if (pending) {
+        const isContainingBlock =
+          (pending === 'absolute' && ancPos !== '' && ancPos !== 'static') ||
+          getFixedCaptor(ancestor, style) !== null;
+        if (isContainingBlock) pending = '';
+        // `overflow: hidden` on <body> applies to the viewport, which clips absolute boxes too.
+        else if (
+          pending === 'absolute' &&
+          ancestor === document.body &&
+          ROOT_CLIP_VALUES.has(overflowX) &&
+          isBodyOverflowPropagated(ctx)
+        ) {
+          return true;
         }
       }
-      ancestor = getComposedParent(ancestor);
+      if (!pending) {
+        if (HORIZONTAL_CLIP_VALUES.has(overflowX)) {
+          const ancRect = ctx.getRect(ancestor);
+          if (ancRect) {
+            const offset = ancPos === 'fixed' ? 0 : window.scrollX || 0;
+            const ancLeft = ancRect.left + offset;
+            const ancRight = ancRect.right + offset;
+            if (ancRight <= viewportWidth + tolerance && ancLeft >= -tolerance) return true;
+          }
+        }
+        if (ancPos === 'absolute') pending = ancPos;
+      }
     }
 
     return false;
+  };
+
+  /**
+   * A closed drawer parked past the right edge (`position: fixed; transform: translateX(100%)`) and
+   * everything in it: fixed boxes never make the page scroll, so nothing is visible or broken.
+   */
+  const isParkedFixed = (el: Element, viewportWidth: number, ctx: ScanContext): boolean => {
+    const rect = ctx.getRect(el);
+    if (!rect || rect.left < viewportWidth) return false;
+    let insideFixed = false;
+    for (let node: Element | null = el; node; node = getComposedParent(node)) {
+      const style = ctx.getStyle(node);
+      if (!style) continue;
+      if (insideFixed && getFixedCaptor(node, style)) return false;
+      if (readStyleProperty(style, 'position') === 'fixed') insideFixed = true;
+    }
+    return insideFixed;
   };
 
   const inspectOverflowForElement = (
@@ -1596,7 +1740,7 @@ export function createLayoutEngine() {
     const rect = ctx.getRect(el);
     if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
 
-    const scrollX = window.scrollX || window.pageXOffset || 0;
+    const scrollX = window.scrollX || 0;
     const position = readStyleProperty(style, 'position');
     const offset = position === 'fixed' ? 0 : scrollX;
 
@@ -1614,7 +1758,8 @@ export function createLayoutEngine() {
     if (!exceedsRight && docRight <= 0 && readStyleProperty(style, 'direction') !== 'rtl') {
       return null;
     }
-    if (isClippedByAncestor(el, position === 'fixed', viewportWidth, tolerance, ctx)) return null;
+    if (isClippedByAncestor(el, position, viewportWidth, tolerance, ctx)) return null;
+    if (isParkedFixed(el, viewportWidth, ctx)) return null;
 
     const overflowPx = Math.round(Math.max(rightOverflow, leftOverflow));
 
@@ -1683,7 +1828,7 @@ export function createLayoutEngine() {
   const measureRightExtent = (el: Element, ctx: ScanContext): number => {
     const rect = ctx.getRect(el);
     if (!rect) return 0;
-    const scrollX = window.scrollX || window.pageXOffset || 0;
+    const scrollX = window.scrollX || 0;
     const style = ctx.getStyle(el);
     const fixed = style ? readStyleProperty(style, 'position') === 'fixed' : false;
     const docLeft = rect.left + (fixed ? 0 : scrollX);
@@ -1736,7 +1881,7 @@ export function createLayoutEngine() {
     const rect = ctx.getRect(el);
     if (!rect) return;
     const position = readStyleProperty(style, 'position');
-    const scrollX = window.scrollX || window.pageXOffset || 0;
+    const scrollX = window.scrollX || 0;
     const docLeft = rect.left + (position === 'fixed' ? 0 : scrollX);
     const clientLeft = typeof htmlEl.clientLeft === 'number' ? htmlEl.clientLeft : 0;
     const rtl = readStyleProperty(style, 'direction') === 'rtl';
@@ -1754,7 +1899,8 @@ export function createLayoutEngine() {
       direction = 'right';
     }
     if (overflowPx <= tolerance) return;
-    if (isClippedByAncestor(el, position === 'fixed', viewportWidth, tolerance, ctx)) return;
+    if (isClippedByAncestor(el, position, viewportWidth, tolerance, ctx)) return;
+    if (isParkedFixed(el, viewportWidth, ctx)) return;
     candidates.push({ el, overflowPx, direction, contentEdge, docLeft, width: rect.width });
   };
 
@@ -2072,12 +2218,11 @@ export function createLayoutEngine() {
       : DEFAULT_MOBILE_TOUCH_TARGET_PX;
   };
 
-  const isDisabledControl = (el: Element): boolean => {
-    if (FORM_CONTROL_TAGS.has(el.tagName.toUpperCase()) && el.hasAttribute('disabled')) {
-      return true;
-    }
-    return el.getAttribute('aria-disabled') === 'true';
-  };
+  // `:disabled` also covers controls inside `<fieldset disabled>`.
+  const DISABLED_CONTROL_SELECTOR =
+    'button:disabled, input:disabled, select:disabled, textarea:disabled, [aria-disabled="true"]';
+
+  const isDisabledControl = (el: Element): boolean => el.matches(DISABLED_CONTROL_SELECTOR);
 
   const isAriaHidden = (el: Element): boolean => {
     let node: Element | null = el;
@@ -2165,7 +2310,7 @@ export function createLayoutEngine() {
     const parent = el.parentNode;
     if (!parent) return false;
     for (let node = parent.firstChild; node; node = node.nextSibling) {
-      if (node !== el && node.nodeType === 3 && node.textContent && node.textContent.trim()) {
+      if (node !== el && node.nodeType === 3 && node.textContent?.trim()) {
         return true;
       }
     }
@@ -2199,6 +2344,38 @@ export function createLayoutEngine() {
     return false;
   };
 
+  /**
+   * Clickable area of a target where it is larger than its own box: an inline link around an image
+   * (the box of the `<a>` is only one line high), or an input inside its `<label>`.
+   */
+  const getHitRect = (
+    el: Element,
+    rect: DOMRect,
+    style: CSSStyleDeclaration,
+    ctx: ScanContext,
+  ): DOMRect => {
+    const parts: Element[] = [];
+    if (readStyleProperty(style, 'display') === 'inline') parts.push(...Array.from(el.children));
+    if (el.tagName.toUpperCase() === 'INPUT') {
+      const label = el.closest('label');
+      if (label) parts.push(label);
+    }
+    let { left, top, right, bottom } = rect;
+    for (const part of parts) {
+      const box = ctx.getRect(part);
+      if (!box || box.width <= 0 || box.height <= 0) continue;
+      left = Math.min(left, box.left);
+      top = Math.min(top, box.top);
+      right = Math.max(right, box.right);
+      bottom = Math.max(bottom, box.bottom);
+    }
+    if (left === rect.left && top === rect.top && right === rect.right && bottom === rect.bottom) {
+      return rect;
+    }
+    const merged = { x: left, y: top, left, top, right, bottom, width: right - left, height: bottom - top };
+    return { ...merged, toJSON: () => merged };
+  };
+
   /** Collects a touch-target candidate (skipping visually hidden ones, flagging inline links as exempt). */
   const collectTouchCandidate = (
     el: Element,
@@ -2207,9 +2384,10 @@ export function createLayoutEngine() {
     candidates: InteractiveCandidate[],
   ): void => {
     if (!isInteractiveCandidate(el)) return;
-    const rect = ctx.getRect(el);
-    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const ownRect = ctx.getRect(el);
+    if (!ownRect || ownRect.width <= 0 || ownRect.height <= 0) return;
     if (isVisuallyHidden(el, style, ctx)) return;
+    const rect = getHitRect(el, ownRect, style, ctx);
     candidates.push(
       isInlineTextLink(el, style, ctx) ? { el, rect, exempt: true } : { el, rect },
     );
@@ -2393,6 +2571,97 @@ export function createLayoutEngine() {
     return null;
   };
 
+  const toSrgbChannel = (linear: number): number => {
+    const abs = Math.abs(linear);
+    const encoded = abs <= 0.0031308 ? abs * 12.92 : 1.055 * abs ** (1 / 2.4) - 0.055;
+    return clamp255(Math.sign(linear) * encoded * 255);
+  };
+
+  const fromSrgbUnit = (unit: number): number => {
+    const abs = Math.abs(unit);
+    const linear = abs <= 0.04045 ? abs / 12.92 : ((abs + 0.055) / 1.055) ** 2.4;
+    return Math.sign(unit) * linear;
+  };
+
+  /**
+   * Color functions that browsers keep in computed styles: `oklch()`, `oklab()`, `lch()`, `lab()`
+   * and `color(srgb | srgb-linear | display-p3 ...)` (`color-mix()` computes to one of these).
+   * Out-of-gamut colors are clipped to sRGB. Other color spaces return `null` (unknown).
+   */
+  const parseWideColor = (value: string): RgbaColor | null => {
+    const match = /^(oklch|oklab|lch|lab|color)\(([^()]*)\)$/.exec(value);
+    if (!match) return null;
+    const fn = match[1] as string;
+    const [channelPart = '', alphaPart] = (match[2] as string).split('/');
+    const tokens = channelPart.trim().split(/\s+/);
+    const space = fn === 'color' ? tokens.shift() : fn;
+    if (tokens.length !== 3) return null;
+    const a = alphaPart === undefined ? 1 : parseAlphaToken(alphaPart);
+    if (a === null) return null;
+
+    /** `percentBase` is the value of `100%`. */
+    const num = (index: number, percentBase: number): number => {
+      const token = tokens[index] as string;
+      if (token === 'none') return 0;
+      const parsed = Number.parseFloat(token);
+      return token.endsWith('%') ? (parsed / 100) * percentBase : parsed;
+    };
+    const build = (r: number, g: number, b: number): RgbaColor | null =>
+      [r, g, b].every(Number.isFinite)
+        ? { r: toSrgbChannel(r), g: toSrgbChannel(g), b: toSrgbChannel(b), a }
+        : null;
+
+    if (fn === 'color') {
+      const [r, g, b] = [num(0, 1), num(1, 1), num(2, 1)];
+      if (space === 'srgb-linear') return build(r, g, b);
+      const [lr, lg, lb] = [fromSrgbUnit(r), fromSrgbUnit(g), fromSrgbUnit(b)];
+      if (space === 'srgb') return build(lr, lg, lb);
+      if (space !== 'display-p3') return null;
+      return build(
+        1.2249401763 * lr - 0.2249401763 * lg,
+        -0.0420569547 * lr + 1.0420569547 * lg,
+        -0.0196375546 * lr - 0.0786360456 * lg + 1.0982736001 * lb,
+      );
+    }
+
+    const isOk = fn.startsWith('ok');
+    const lightness = num(0, isOk ? 1 : 100);
+    let labA: number;
+    let labB: number;
+    if (fn.endsWith('lch')) {
+      const chroma = num(1, isOk ? 0.4 : 150);
+      const hue = (num(2, 360) * Math.PI) / 180;
+      labA = chroma * Math.cos(hue);
+      labB = chroma * Math.sin(hue);
+    } else {
+      labA = num(1, isOk ? 0.4 : 125);
+      labB = num(2, isOk ? 0.4 : 125);
+    }
+
+    if (isOk) {
+      const l = (lightness + 0.3963377774 * labA + 0.2158037573 * labB) ** 3;
+      const m = (lightness - 0.1055613458 * labA - 0.0638541728 * labB) ** 3;
+      const s = (lightness - 0.0894841775 * labA - 1.291485548 * labB) ** 3;
+      return build(
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+      );
+    }
+
+    // CIE Lab (D50) -> XYZ D50 -> linear sRGB
+    const fy = (lightness + 16) / 116;
+    const fInverse = (t: number): number => (t ** 3 > 216 / 24389 ? t ** 3 : (116 * t - 16) / (24389 / 27));
+    const x = 0.9642956764 * fInverse(fy + labA / 500);
+    const y = fInverse(fy);
+    const z = 0.8251046025 * fInverse(fy - labB / 200);
+    return build(
+      3.1341359570 * x - 1.6173863322 * y - 0.4906619460 * z,
+      -0.9787955029 * x + 1.9162545673 * y + 0.0334427312 * z,
+      0.0719553799 * x - 0.2289768264 * y + 1.4053860583 * z,
+    );
+  };
+
   const parseCssColor = (raw: string | null | undefined): RgbaColor | null => {
     if (!raw) return null;
     const value = raw.trim().toLowerCase();
@@ -2433,7 +2702,7 @@ export function createLayoutEngine() {
       return { r, g, b, a };
     }
 
-    return null;
+    return parseWideColor(value);
   };
 
   const compositeOver = (fg: RgbaColor, bg: RgbaColor): RgbaColor => {
@@ -2455,7 +2724,7 @@ export function createLayoutEngine() {
 
   const toLinearChannel = (channel: number): number => {
     const s = clamp255(channel) / 255;
-    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   };
 
   const relativeLuminance = (c: { r: number; g: number; b: number }): number =>
@@ -2482,19 +2751,22 @@ export function createLayoutEngine() {
     b: Math.round(from.b + (to.b - from.b) * t),
   });
 
+  /** Contrast that a candidate `color` value reaches once rendered (after opacity and layers). */
+  type ContrastOf = (candidate: { r: number; g: number; b: number }) => number;
+
   const searchCompliantMix = (
     fg: { r: number; g: number; b: number },
     target: { r: number; g: number; b: number },
-    bg: { r: number; g: number; b: number },
+    contrastOf: ContrastOf,
     requiredRatio: number,
   ): { t: number; hex: string } | null => {
-    if (contrastRatio(target, bg) < requiredRatio) return null;
+    if (contrastOf(target) < requiredRatio) return null;
     let lo = 0;
     let hi = 1;
     for (let i = 0; i < 16; i++) {
       const mid = (lo + hi) / 2;
       const mixed = mixRgb(fg, target, mid);
-      if (contrastRatio(mixed, bg) >= requiredRatio) {
+      if (contrastOf(mixed) >= requiredRatio) {
         hi = mid;
       } else {
         lo = mid;
@@ -2502,30 +2774,31 @@ export function createLayoutEngine() {
     }
     let candidate = mixRgb(fg, target, hi);
     // Guarantee quantized integer RGB satisfies requiredRatio even across rounding boundaries.
-    if (contrastRatio(candidate, bg) < requiredRatio) {
+    if (contrastOf(candidate) < requiredRatio) {
       candidate = target;
     }
     return { t: hi, hex: rgbToHex(candidate) };
   };
 
+  /** Closest compliant color, or the better of black/white with `reachable: false` if none exists. */
   const suggestCompliantColor = (
     fg: { r: number; g: number; b: number },
     bg: { r: number; g: number; b: number },
+    contrastOf: ContrastOf,
     requiredRatio: number,
-  ): string => {
+  ): { hex: string; reachable: boolean } => {
     const black = { r: 0, g: 0, b: 0 };
     const white = { r: 255, g: 255, b: 255 };
-    const dark = searchCompliantMix(fg, black, bg, requiredRatio);
-    const light = searchCompliantMix(fg, white, bg, requiredRatio);
+    const dark = searchCompliantMix(fg, black, contrastOf, requiredRatio);
+    const light = searchCompliantMix(fg, white, contrastOf, requiredRatio);
     if (dark && light) {
-      if (Math.abs(dark.t - light.t) < 0.001) {
-        return relativeLuminance(bg) > 0.5 ? dark.hex : light.hex;
-      }
-      return dark.t <= light.t ? dark.hex : light.hex;
+      const preferDark =
+        Math.abs(dark.t - light.t) < 0.001 ? relativeLuminance(bg) > 0.5 : dark.t <= light.t;
+      return { hex: preferDark ? dark.hex : light.hex, reachable: true };
     }
-    if (dark) return dark.hex;
-    if (light) return light.hex;
-    return contrastRatio(black, bg) >= contrastRatio(white, bg) ? '#000000' : '#ffffff';
+    const only = dark ?? light;
+    if (only) return { hex: only.hex, reachable: true };
+    return { hex: contrastOf(black) >= contrastOf(white) ? '#000000' : '#ffffff', reachable: false };
   };
 
   const parseFontSizePx = (raw: string): number => {
@@ -2559,28 +2832,11 @@ export function createLayoutEngine() {
     return text.length > 60 ? `${text.slice(0, 57)}...` : text;
   };
 
-  const resolveOpacityMultiplier = (el: Element, ctx: ScanContext): number => {
-    let opacity = 1;
-    let cursor: Element | null = el;
-    let hops = 0;
-    while (cursor && hops < 64) {
-      const style = ctx.getStyle(cursor);
-      if (style) {
-        const raw = readStyleProperty(style, 'opacity');
-        if (raw) {
-          const parsed = raw.endsWith('%')
-            ? Number.parseFloat(raw) / 100
-            : Number.parseFloat(raw);
-          if (Number.isFinite(parsed)) {
-            opacity *= clamp01(parsed);
-            if (opacity <= 0) return 0;
-          }
-        }
-      }
-      cursor = getComposedParent(cursor);
-      hops++;
-    }
-    return opacity;
+  const readOpacity = (style: CSSStyleDeclaration): number => {
+    const raw = readStyleProperty(style, 'opacity');
+    if (!raw) return 1;
+    const parsed = raw.endsWith('%') ? Number.parseFloat(raw) / 100 : Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? clamp01(parsed) : 1;
   };
 
   const WHITE_CANVAS: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
@@ -2649,7 +2905,8 @@ export function createLayoutEngine() {
   ): ContrastIssue | null => {
     if (el.namespaceURI === 'http://www.w3.org/2000/svg') return null;
     if (SKIP_CONTRAST_TAGS.has(el.tagName.toUpperCase())) return null;
-    if (isDisabledControl(el) || isAriaHidden(el)) return null;
+    // WCAG 1.4.3 exempts inactive controls, including the text elements inside them.
+    if (el.closest(DISABLED_CONTROL_SELECTOR) || isAriaHidden(el)) return null;
 
     const textSample = getDirectTextSample(el);
     if (!textSample) return null;
@@ -2658,70 +2915,51 @@ export function createLayoutEngine() {
     if (!rect || (rect.width <= 0 && rect.height <= 0)) return null;
     if (isVisuallyHidden(el, style, ctx)) return null;
 
-    const effectiveOpacity = resolveOpacityMultiplier(el, ctx);
-    if (effectiveOpacity <= 0) return null;
-
     const fgRaw = parseCssColor(readStyleProperty(style, 'color'));
-    if (!fgRaw) return null;
-
-    // Collect ancestor background-color layers from target up to documentElement until opaque.
-    const bgLayers: RgbaColor[] = [];
-    let hasOpaqueLayer = false;
-    let cursor: Element | null = el;
-    let hops = 0;
-    while (cursor && hops < 64) {
-      const ancStyle = ctx.getStyle(cursor);
-      if (ancStyle) {
-        const bgImage = readStyleProperty(ancStyle, 'background-image');
-        const bgColor = parseCssColor(readStyleProperty(ancStyle, 'background-color'));
-        // Skip elements over non-solid gradients/images because final pixel color cannot be derived from CSS colors alone.
-        if (bgImage && bgImage !== 'none' && (!bgColor || bgColor.a < 1)) {
-          return null;
-        }
-        if (bgColor && bgColor.a > 0) {
-          bgLayers.push(bgColor);
-          if (bgColor.a >= 1) {
-            hasOpaqueLayer = true;
-            break;
-          }
-        }
-      }
-      if (cursor === document.documentElement) break;
-      cursor = getComposedParent(cursor);
-      hops++;
-    }
-
-    // Canvas fallback: white, or the dark `Canvas` color on pages using a dark color scheme.
-    let compositedBg: RgbaColor = hasOpaqueLayer
-      ? { r: 0, g: 0, b: 0, a: 0 }
-      : { ...resolveCanvasColor(ctx) };
-
-    for (let i = bgLayers.length - 1; i >= 0; i--) {
-      const layer = bgLayers[i]!;
-      compositedBg = compositedBg.a > 0 ? compositeOver(layer, compositedBg) : layer;
-    }
-    const bgOpaque = {
-      r: Math.round(compositedBg.r),
-      g: Math.round(compositedBg.g),
-      b: Math.round(compositedBg.b),
-    };
-
-    const fgAdjusted: RgbaColor = {
-      r: fgRaw.r,
-      g: fgRaw.g,
-      b: fgRaw.b,
-      a: clamp01(fgRaw.a * effectiveOpacity),
-    };
     // Fully transparent glyphs (`color: transparent`, e.g. image-replacement or text revealed via
     // `background-clip: text` on an ancestor) have no measurable contrast; skip instead of
     // reporting a bogus 1:1 ratio.
-    if (fgAdjusted.a <= 0) return null;
-    const fgComposited = compositeOver(fgAdjusted, { ...bgOpaque, a: 1 });
-    const fgOpaque = {
-      r: Math.round(fgComposited.r),
-      g: Math.round(fgComposited.g),
-      b: Math.round(fgComposited.b),
+    if (!fgRaw || fgRaw.a <= 0) return null;
+
+    // Background color and opacity of the element and every ancestor. `opacity` fades a whole
+    // group (text and backgrounds inside it together), so both are applied level by level.
+    const TRANSPARENT: RgbaColor = { r: 0, g: 0, b: 0, a: 0 };
+    const levels: Array<{ color: RgbaColor; opacity: number }> = [];
+    let effectiveOpacity = 1;
+    let backdropAlpha = 0;
+    for (let cursor: Element | null = el; cursor; cursor = getComposedParent(cursor)) {
+      const ancStyle = ctx.getStyle(cursor);
+      if (!ancStyle) continue;
+      const opacity = readOpacity(ancStyle);
+      if (opacity <= 0) return null;
+      const rawBackground = readStyleProperty(ancStyle, 'background-color');
+      const parsedBackground = parseCssColor(rawBackground);
+      const color = parsedBackground ?? TRANSPARENT;
+      if (backdropAlpha < 1) {
+        // An unknown color space, or a gradient/image that is not backed by an opaque color: the
+        // pixels behind the text cannot be derived from CSS colors.
+        if (rawBackground && !parsedBackground) return null;
+        const bgImage = readStyleProperty(ancStyle, 'background-image');
+        if (bgImage && bgImage !== 'none' && color.a < 1) return null;
+      }
+      backdropAlpha = (backdropAlpha + color.a * (1 - backdropAlpha)) * opacity;
+      effectiveOpacity *= opacity;
+      levels.push({ color, opacity });
+    }
+
+    const canvas = backdropAlpha < 1 ? resolveCanvasColor(ctx) : WHITE_CANVAS;
+    /** The pixel that results from painting `pixel` in the element, rounded to 8-bit channels. */
+    const render = (pixel: RgbaColor): { r: number; g: number; b: number } => {
+      let current = pixel;
+      for (const { color, opacity } of levels) {
+        current = compositeOver(current, color);
+        current = { ...current, a: current.a * opacity };
+      }
+      const { r, g, b } = compositeOver(current, canvas);
+      return { r: Math.round(r), g: Math.round(g), b: Math.round(b) };
     };
+    const bgOpaque = render(TRANSPARENT);
+    const fgOpaque = render(fgRaw);
 
     const fontSizePx = round1(parseFontSizePx(readStyleProperty(style, 'font-size')));
     const isLargeText =
@@ -2735,7 +2973,13 @@ export function createLayoutEngine() {
     const flooredRatio = Math.floor(rawRatio * 100) / 100;
     const foregroundColor = rgbToHex(fgOpaque);
     const backgroundColor = rgbToHex(bgOpaque);
-    const suggestedColor = suggestCompliantColor(fgOpaque, bgOpaque, requiredRatio);
+    const suggestion = suggestCompliantColor(
+      fgOpaque,
+      bgOpaque,
+      (candidate) => contrastRatio(render({ ...candidate, a: 1 }), bgOpaque),
+      requiredRatio,
+    );
+    const suggestedColor = suggestion.hex;
     const selector = ctx.getSelector(el);
     const reactSource = ctx.getReact(el);
 
@@ -2752,7 +2996,9 @@ export function createLayoutEngine() {
       textSample,
       ...(reactSource ? { reactSource } : {}),
       message: `${selector} text contrast is ${flooredRatio.toFixed(2)}:1 (${foregroundColor} on ${backgroundColor}), below WCAG AA ${requiredRatio}:1${isLargeText ? ' (large text)' : ''}.`,
-      suggestedFix: `Change color on ${selector} from ${foregroundColor} to ${suggestedColor} (meets >= ${requiredRatio}:1 on ${backgroundColor}).`,
+      suggestedFix: suggestion.reachable
+        ? `Change color on ${selector} from ${foregroundColor} to ${suggestedColor} (meets >= ${requiredRatio}:1 on ${backgroundColor}).`
+        : `Raise the opacity of ${selector} or its ancestors (combined opacity is ${Math.round(effectiveOpacity * 100)}%): no text color reaches ${requiredRatio}:1 on ${backgroundColor} at this opacity.`,
     };
     if (includeRefs) {
       attachNonEnumerable(issue, 'elementRef', makeElementWeakRef(el));
@@ -2940,11 +3186,12 @@ export function createLayoutEngine() {
   };
 
   const findOverflowElements = (
-    root: Element | Document = document,
+    rootNode?: Element | Document,
     tolerance = 1,
     maxDepth = DEFAULT_MAX_DEPTH,
   ): OverflowIssue[] => {
     if (!isBrowser()) return [];
+    const root = rootNode ?? document;
     const viewportWidth =
       document.documentElement?.clientWidth || window.innerWidth || 0;
     if (viewportWidth <= 0) return [];
@@ -3008,10 +3255,11 @@ export function createLayoutEngine() {
   };
 
   const findBrokenSticky = (
-    root: Element | Document = document,
+    rootNode?: Element | Document,
     maxDepth = DEFAULT_MAX_DEPTH,
   ): StickyIssue[] => {
     if (!isBrowser()) return [];
+    const root = rootNode ?? document;
 
     const ctx = createScanContext();
     const issues: StickyIssue[] = [];
@@ -3027,11 +3275,12 @@ export function createLayoutEngine() {
   };
 
   const findTrappedZIndexElements = (
-    root: Element | Document = document,
+    rootNode?: Element | Document,
     maxDepth = DEFAULT_MAX_DEPTH,
     minZIndexThreshold = 50,
   ): StackingIssue[] => {
     if (!isBrowser()) return [];
+    const root = rootNode ?? document;
 
     const ctx = createScanContext();
     const issues: StackingIssue[] = [];
@@ -3048,11 +3297,12 @@ export function createLayoutEngine() {
   };
 
   const findSmallTouchTargets = (
-    root: Element | Document = document,
+    rootNode?: Element | Document,
     minTouchTargetPx?: number,
     maxDepth = DEFAULT_MAX_DEPTH,
   ): TouchTargetIssue[] => {
     if (!isBrowser()) return [];
+    const root = rootNode ?? document;
 
     const viewportWidth =
       document.documentElement?.clientWidth || window.innerWidth || 0;
@@ -3071,10 +3321,11 @@ export function createLayoutEngine() {
   };
 
   const findLowContrastElements = (
-    root: Element | Document = document,
+    rootNode?: Element | Document,
     maxDepth = DEFAULT_MAX_DEPTH,
   ): ContrastIssue[] => {
     if (!isBrowser()) return [];
+    const root = rootNode ?? document;
 
     const ctx = createScanContext();
     const issues: ContrastIssue[] = [];

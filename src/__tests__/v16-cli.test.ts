@@ -455,7 +455,6 @@ describe('review fixes: control characters and selector tokenizer', () => {
       ],
     });
     for (const text of [formatForAgent(r), formatGitHubAnnotations(r), formatGitHubPrComment(r)]) {
-      // eslint-disable-next-line no-control-regex
       expect(text.replace(/[\r\n]/g, '')).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/);
       expect(text.split('\n').some((l) => l.startsWith('::error file=evil'))).toBe(false);
     }

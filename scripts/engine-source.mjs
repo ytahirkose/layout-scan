@@ -27,7 +27,7 @@ export function bundleEngineSource() {
     logLevel: 'silent',
   });
   const file = result.outputFiles?.[0];
-  if (!file || !file.text.includes(ENGINE_GLOBAL_NAME)) {
+  if (!file?.text.includes(ENGINE_GLOBAL_NAME)) {
     throw new Error('[layout-scan build] Failed to bundle the browser engine source.');
   }
   cached = file.text;
@@ -38,25 +38,8 @@ function virtualModuleCode() {
   return `export default ${JSON.stringify(bundleEngineSource())};\n`;
 }
 
-/** esbuild / tsup plugin resolving `virtual:layout-scan-engine-source`. */
-export function engineSourceEsbuildPlugin() {
-  return {
-    name: 'layout-scan-engine-source',
-    setup(build) {
-      build.onResolve({ filter: /^virtual:layout-scan-engine-source$/ }, (args) => ({
-        path: args.path,
-        namespace: 'layout-scan-engine-source',
-      }));
-      build.onLoad({ filter: /.*/, namespace: 'layout-scan-engine-source' }, () => ({
-        contents: virtualModuleCode(),
-        loader: 'js',
-      }));
-    },
-  };
-}
-
-/** Vite / Vitest plugin resolving `virtual:layout-scan-engine-source`. */
-export function engineSourceVitePlugin() {
+/** Rollup-style plugin (tsdown, Vite, Vitest) resolving `virtual:layout-scan-engine-source`. */
+export function engineSourcePlugin() {
   const resolvedId = `\0${ENGINE_SOURCE_VIRTUAL_ID}`;
   return {
     name: 'layout-scan-engine-source',

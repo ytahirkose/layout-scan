@@ -11,7 +11,7 @@ import type { ContrastIssue } from '../types';
  * gradients/images to prevent false positives. Emits a deterministic compliant `suggestedColor` hex fix.
  */
 export function findLowContrastElements(
-  root: Element | Document = document,
+  root?: Element | Document,
   maxDepth = 200,
 ): ContrastIssue[] {
   return layoutEngine.findLowContrastElements(root, maxDepth);

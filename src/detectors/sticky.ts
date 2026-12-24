@@ -8,7 +8,7 @@ import type { StickyIssue } from '../types';
  * Note: `overflow: clip` is NOT flagged because it does not break `position: sticky`.
  */
 export function findBrokenSticky(
-  root: Element | Document = document,
+  root?: Element | Document,
   maxDepth = 200,
 ): StickyIssue[] {
   return layoutEngine.findBrokenSticky(root, maxDepth);

@@ -21,6 +21,9 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_DRAWN_CLS_SHIFTS = 20;
 
 const HUD_STYLES = `
+[hidden] {
+  display: none !important;
+}
 :host {
   all: initial;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -280,7 +283,7 @@ function resolveIssueElement(
   selector: string,
 ): Element | null {
   const derefed = ref?.deref();
-  if (derefed && derefed.isConnected) {
+  if (derefed?.isConnected) {
     return derefed;
   }
   return safeQuerySelector(selector);
@@ -539,7 +542,7 @@ export function mountHud(
     tagClass: string,
     label: string,
   ): DOMRect | null => {
-    if (!target || !target.isConnected || isIgnoredElement(target)) return null;
+    if (!target?.isConnected || isIgnoredElement(target)) return null;
     const rect = target.getBoundingClientRect();
     if (rect.width <= 0 && rect.height <= 0) return null;
 
@@ -646,7 +649,7 @@ export function mountHud(
 
           const liveEl = src.elementRef?.deref();
           const liveRect =
-            liveEl && liveEl.isConnected ? liveEl.getBoundingClientRect() : null;
+            liveEl?.isConnected ? liveEl.getBoundingClientRect() : null;
           const destRect = liveRect
             ? {
                 x: liveRect.left,

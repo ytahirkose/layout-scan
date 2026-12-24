@@ -87,7 +87,7 @@ describe('v1.6.0 security: hostile page data (B1)', () => {
       return null;
     }
     (Comp as unknown as { displayName: string }).displayName = HOSTILE_STRINGS[0] as string;
-    (el as unknown as Record<string, unknown>)['__reactFiber$abc'] = {
+    (el as unknown as Record<string, unknown>).__reactFiber$abc = {
       type: Comp,
       _debugSource: { fileName: 12345, lineNumber: '7' },
     };
@@ -100,7 +100,7 @@ describe('v1.6.0 security: hostile page data (B1)', () => {
   it('never throws on hostile getters in fiber objects', () => {
     document.body.innerHTML = '<div id="w">x</div>';
     const el = document.getElementById('w') as HTMLElement;
-    (el as unknown as Record<string, unknown>)['__reactFiber$abc'] = new Proxy(
+    (el as unknown as Record<string, unknown>).__reactFiber$abc = new Proxy(
       {},
       {
         get() {
@@ -119,7 +119,7 @@ describe('v1.6.0 security: hostile page data (B1)', () => {
       return null;
     }
     (Comp as unknown as { displayName: string }).displayName = HOSTILE_STRINGS[0] as string;
-    (el as unknown as Record<string, unknown>)['__reactFiber$abc'] = {
+    (el as unknown as Record<string, unknown>).__reactFiber$abc = {
       type: Comp,
       _debugSource: { fileName: 'src/A.tsx\n::error::f', lineNumber: 3 },
     };
@@ -403,12 +403,20 @@ describe('v1.6.0 content & document overflow (B7)', () => {
 });
 
 describe('v1.6.0 contrast on dark color-scheme pages (B11)', () => {
+  const originalGetComputedStyle = window.getComputedStyle;
   beforeEach(() => {
+    // jsdom resolves the `Canvas` system color itself, to values no browser uses (black) and
+    // without looking at `matchMedia`: return it unresolved so Chromium's dark canvas applies.
+    window.getComputedStyle = ((el: Element, pseudo?: string | null) =>
+      el.hasAttribute('data-layout-scan-ignore')
+        ? ({ backgroundColor: 'Canvas' } as CSSStyleDeclaration)
+        : originalGetComputedStyle.call(window, el, pseudo)) as typeof window.getComputedStyle;
     document.head.innerHTML = '';
     document.body.innerHTML = '';
     setViewport(1280);
   });
   afterEach(() => {
+    window.getComputedStyle = originalGetComputedStyle;
     document.head.innerHTML = '';
   });
 

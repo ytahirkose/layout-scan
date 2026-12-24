@@ -11,7 +11,7 @@ import type { TouchTargetIssue } from '../types';
  * Targets `>= 24px` and `< minTouchTargetPx` are marked `severity: 'warning'`.
  */
 export function findSmallTouchTargets(
-  root: Element | Document = document,
+  root?: Element | Document,
   minTouchTargetPx?: number,
   maxDepth = 200,
 ): TouchTargetIssue[] {

@@ -4,11 +4,12 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.6.x` (latest `1.6.4`) | Yes |
+| `1.7.x` (latest `1.7.0`) | Yes |
+| `1.6.x` | Security fixes only |
 | `1.5.x` | Security fixes only |
-| `< 1.5.0` | No (upgrade to `1.6.x`) |
+| `< 1.5.0` | No (upgrade to `1.7.x`) |
 
-Runtime support follows `engines` (`node >= 18`). CI runs the unit suite on Node 20, 22, 24 and 26 and a smoke test of the built package on Node 18. Node 18 and 20 are end-of-life upstream; they stay supported on a best-effort basis until the next major.
+Runtime support follows `engines` (`node >= 18`). CI runs the unit suite on Node 22, 24 and 26 and a smoke test of the built package on Node 18 and 20. Node 18 and 20 are end-of-life upstream; they stay supported on a best-effort basis until the next major.
 
 ## Reporting a Vulnerability
 
@@ -72,6 +73,9 @@ Include the affected `layout-scan` version, reproduction steps, and potential im
 - `formatSarif` keeps `%SRCROOT%`-relative URIs confined to `srcRoot` by rejecting `..` path traversal segments.
 
 - **Page-controlled text (`1.6.0+`, extended in `1.6.1`):** the audit runs in the page's own JavaScript world, and the page can replace globals such as `CSS.escape` or throw arbitrary errors from inside the audit. So the Node side re-sanitizes every string of every report returned by the browser, and (`1.6.1+`) every error message that can quote the page: browser exceptions on the CDP path, Playwright `page.evaluate` errors (message and stack, the error object is kept), MCP tool errors, and everything the CLI writes to stderr. Line breaks and controls (C0/C1 including TAB, CR/LF, ESC/ANSI/OSC sequences and BEL, U+2028/U+2029) become a space. Invisible characters are removed: every format character (`\p{Cf}`: bidi marks, overrides and isolates incl. U+061C, U+200B, U+FEFF, Unicode tag characters U+E0000–U+E007F used for "ASCII smuggling") and every other default-ignorable code point (variation selectors incl. U+E0100–U+E01EF, Hangul fillers, U+034F, ...). Kept: ZWNJ/ZWJ, the emoji presentation selectors U+FE0E/U+FE0F, the three RGI subdivision flags (England, Scotland, Wales; since `1.6.2` any other tag sequence loses its tag characters, because made-up "flags" can carry hidden ASCII), and one ideographic variation selector after a CJK ideograph. The text formatters (agent, snapshot, GitHub annotations, PR comment) strip them again, so reports from other sources are covered too. React component names, file names and line numbers are additionally type-checked and length-limited. Since `1.6.2`, runs of the kept ZWNJ/ZWJ/U+FE0E/U+FE0F collapse to what real text uses (at most one presentation selector followed by one joiner), so emoji sequences and Persian or Indic text survive while long invisible runs cannot carry hidden bits. A hostile page therefore cannot forge `::error` workflow commands, inject extra lines into an agent's context, or send terminal escape sequences to a developer's terminal or CI log, and it can no longer hide whole messages in invisible characters. A residual channel of about a bit or two per visible character (choosing between ZWNJ, ZWJ or nothing between letters) remains; it needs a cooperating decoder and is not readable text. MCP error messages carry only the first line of a browser exception. Reports written to stdout as JSON are left byte-exact (their strings are already sanitized).
+- **Hardening in `1.7.0`.** The legacy `##[command]` workflow syntax, which the Actions runner accepts anywhere in a line, is broken up like `::command`. A report from the page must have the expected shape (numbers are numbers), so page text cannot reach the unescaped cells of the PR comment. Every page string is capped at 4,096 characters, and the 60,000-character cap also covers JSON snapshots.
+- **URL credentials (`1.7.0+`).** `user:password@` in the audited URL is used for the request only; it is removed from reports, baselines, PR comments, MCP results and error messages.
+- **`file://` with a host (`1.7.0+`).** `file://server/share` (a UNC path on Windows) is refused by the MCP server even with `--allow-file-urls`.
 - **Prompt injection.** Selectors, React component names, URLs and text samples in a report are authored by the audited page. A hostile page can still put readable instructions into an `id` or class name. The `audit_url` and `get_layout_snapshot` tool descriptions tell the model to treat them as data, not instructions (`1.6.1+`), but MCP clients should keep treating tool output as untrusted and keep human approval for consequential actions.
 - `get_ci_guard` embeds the target URL with `JSON.stringify` after validating it as an http(s)/file URL, so generated test code cannot be broken out of.
 

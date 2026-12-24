@@ -38,7 +38,7 @@ function raw(port: number, payload: string, until?: RegExp, timeoutMs = 3000): P
     const timer = setTimeout(done, timeoutMs);
     sock.on('data', (d) => {
       out += d.toString('latin1');
-      if (until && until.test(out)) done();
+      if (until?.test(out)) done();
     });
     sock.on('close', done);
     sock.on('error', done);

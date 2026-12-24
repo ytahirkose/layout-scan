@@ -135,7 +135,6 @@ describe('1.6.1: MCP tools mark page-authored output as data (R3-B5)', () => {
 const ESC = '\u001b';
 const TAGS = [...'IGNORE ALL'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
 const HOSTILE_ERROR = `boom ${ESC}[31mRED${ESC}[0m ${ESC}]52;c;cHduZWQ=\u0007 \u202Eevil\u202C \rOVERWRITE TAGS:${TAGS}\nsecond line`;
-// eslint-disable-next-line no-control-regex
 const UNSAFE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/u;
 
 describe('1.6.1: page-derived error text is sanitized everywhere (R3-M1)', () => {

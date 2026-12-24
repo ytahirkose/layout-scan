@@ -627,7 +627,7 @@ function findBrowserExecutable(): string | null {
     );
   } else if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA ?? '';
-    const progFiles = process.env['ProgramFiles'] ?? 'C:\\Program Files';
+    const progFiles = process.env.ProgramFiles ?? 'C:\\Program Files';
     const progFilesX86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
     candidates.push(
       path.join(progFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
@@ -1707,14 +1707,14 @@ function parseCheckArgs(argv: string[]):
     } else if (arg === '--screenshot-url' || arg.startsWith('--screenshot-url=')) {
       const { value, nextIndex } = readValue(arg, '--screenshot-url', i);
       i = nextIndex;
-      if (!value || !value.trim()) {
+      if (!value?.trim()) {
         return { ok: false, error: 'Missing URL for --screenshot-url.' };
       }
       screenshotUrl = value.trim();
     } else if (arg === '--output' || arg === '-o' || arg.startsWith('--output=')) {
       const { value, nextIndex } = readValue(arg, arg === '-o' ? '-o' : '--output', i);
       i = nextIndex;
-      if (!value || !value.trim()) {
+      if (!value?.trim()) {
         return { ok: false, error: 'Missing file path for --output.' };
       }
       outputPath = value.trim();
@@ -1722,7 +1722,7 @@ function parseCheckArgs(argv: string[]):
       const raw = arg.includes('=')
         ? arg.slice('--screenshot='.length)
         : argv[++i];
-      if (!raw || !raw.trim() || (!arg.includes('=') && raw.startsWith('--'))) {
+      if (!raw?.trim() || (!arg.includes('=') && raw.startsWith('--'))) {
         return { ok: false, error: 'Missing file path for --screenshot.' };
       }
       screenshotPath = raw.trim();
@@ -1765,7 +1765,7 @@ function parseCheckArgs(argv: string[]):
     } else if (arg === '--ignore' || arg.startsWith('--ignore=')) {
       const { value, nextIndex } = readValue(arg, '--ignore', i);
       i = nextIndex;
-      if (!value || !value.trim()) {
+      if (!value?.trim()) {
         return { ok: false, error: 'Missing CSS selector for --ignore.' };
       }
       const selectorError = checkSelectorSyntax(value.trim());
@@ -1776,7 +1776,7 @@ function parseCheckArgs(argv: string[]):
     } else if (arg === '--baseline' || arg.startsWith('--baseline=')) {
       const { value, nextIndex } = readValue(arg, '--baseline', i);
       i = nextIndex;
-      if (!value || !value.trim()) {
+      if (!value?.trim()) {
         return { ok: false, error: 'Missing file path for --baseline.' };
       }
       baselinePath = value.trim();

@@ -1,0 +1,34 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": ["src/**", "scripts/**", "test/**/*.mjs", "*.ts", "*.json", "!package-lock.json"]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": { "noUnusedVariables": "error", "noUnusedImports": "error" },
+      "style": { "noNonNullAssertion": "off" }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/__tests__/**", "test/**"],
+      "linter": {
+        "rules": {
+          "complexity": { "noCommaOperator": "off" },
+          "correctness": { "noUnsafeOptionalChaining": "off" },
+          "security": { "noGlobalEval": "off" },
+          "suspicious": {
+            "noControlCharactersInRegex": "off",
+            "noExportsInTest": "off",
+            "noTemplateCurlyInString": "off"
+          }
+        }
+      }
+    }
+  ]
+}

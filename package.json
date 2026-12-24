@@ -1,7 +1,7 @@
 {
   "name": "layout-scan",
   "mcpName": "io.github.ytahirkose/layout-scan",
-  "version": "1.6.4",
+  "version": "1.7.0",
   "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, broken position: sticky, WCAG touch targets & color contrast — with agent snapshots, MCP server, CLI URL checker, baseline gating, SARIF / GitHub annotations, and Playwright CI assertions.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -57,13 +57,14 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup",
-    "dev": "tsup --watch",
+    "build": "tsdown",
+    "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
+    "lint": "biome lint --error-on-warnings",
     "test": "vitest run",
     "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build",
-    "test:e2e": "vitest run --config test/e2e/vitest.e2e.config.mjs"
+    "test:e2e": "vitest run --config test/e2e/vitest.e2e.config.mjs",
+    "lint:fix": "biome lint --write"
   },
   "keywords": [
     "css",
@@ -117,18 +118,12 @@
     "node": ">=18.0.0"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.0",
-    "@types/node": "^22.20.8",
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "eslint": "^9.39.0",
-    "globals": "^16.5.0",
-    "jsdom": "^26.1.0",
-    "tsup": "^8.5.0",
-    "typescript": "^5.9.2",
-    "typescript-eslint": "^8.76.0",
-    "vitest": "^4.1.12"
-  },
-  "overrides": {
-    "parse5": "^8.1.1"
+    "jsdom": "^31.3.0",
+    "tsdown": "^0.23.10",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

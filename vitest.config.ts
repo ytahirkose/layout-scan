@@ -1,8 +1,8 @@
 import { defineConfig } from 'vitest/config';
-import { engineSourceVitePlugin } from './scripts/engine-source.mjs';
+import { engineSourcePlugin } from './scripts/engine-source.mjs';
 
 export default defineConfig({
-  plugins: [engineSourceVitePlugin()],
+  plugins: [engineSourcePlugin()],
   test: {
     environment: 'jsdom',
     // shared CI runners are several times slower than a developer machine

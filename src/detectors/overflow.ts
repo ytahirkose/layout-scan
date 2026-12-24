@@ -7,7 +7,7 @@ import type { OverflowIssue } from '../types';
  * or `<html>` (`overflow-x: hidden | clip`), and deduplicating ancestor/descendant spam.
  */
 export function findOverflowElements(
-  root: Element | Document = document,
+  root?: Element | Document,
   tolerance = 1,
   maxDepth = 200,
 ): OverflowIssue[] {

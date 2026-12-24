@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-24
+
+Pages that pass today can get new findings (marked **new**), and some findings disappear. With `--baseline`, review the difference before updating it.
+
+### Security
+- **Legacy `##[command]` workflow commands.** The GitHub Actions runner executes them anywhere in a line, so a page could forge annotations or stop command processing through its URL or an id. They are now printed as `## [command]`.
+- **URL passwords leaked.** For `check https://user:password@host/`, the password was written to PR comments, JSON, baseline files and error messages. It is now removed everywhere except the request.
+- **Markdown injection into the PR comment** through report fields that should be numbers (a page can redefine `clientWidth`). Reports with a wrong shape are now rejected.
+- Page strings are capped at 4,096 characters, and MCP JSON snapshots respect the 60,000-character cap (they list fewer findings).
+- `file://` URLs with a remote host are refused by the MCP server, `formatDiffForAgent` cleans strings of edited baseline files, and browser lookup no longer considers paths relative to the working directory.
+
+### Fixed
+- **Working sticky elements reported as broken:** sticky table headers, and elements in a panel with `overflow-x: hidden; overflow-y: auto`.
+- **Closed off-canvas drawers** (`position: fixed; transform: translateX(100%)`) are no longer reported as overflow.
+- **`oklch()`, `oklab()`, `lch()`, `lab()`, `color()` and `color-mix()` colors** were treated as transparent backgrounds (false 1:1 contrast, e.g. with Tailwind CSS v4). They are converted now; text in these colors is checked too (**new**). Unknown color spaces are skipped.
+- **Large pages timed out:** the stacking check was quadratic. A page with 3,000 stacking contexts took over 60 s and now takes about 2 s.
+- **z-index traps caused by an outer stacking context** were reported as latent, or not at all (**new**).
+- **Contrast with `opacity`:** backgrounds are faded together with the text (**new**), and `suggestedColor` meets the ratio after the opacity is applied. If no color can, the fix says to raise the opacity.
+- `position: fixed` captured by `content-visibility`, `transform-style: preserve-3d` or `offset-path` (**new**).
+- An absolutely positioned element that escapes a static `overflow: hidden` wrapper is named as the cause of the overflow instead of `html`.
+- Text inside disabled buttons and controls in `<fieldset disabled>` is exempt from contrast checks. Linked images and inputs inside a `<label>` are measured by their full clickable area. Transforms on inline elements, which have no effect, are ignored.
+- A lone surrogate in a React file name no longer ends `--format sarif` and `--format github` with "URI malformed".
+- The detector functions (`findOverflowElements()`, ...) return `[]` without a DOM instead of throwing.
+- The HUD no longer shows its minimized pill below the open panel.
+
+### Changed
+- Toolchain: TypeScript 7, Vitest 5, jsdom 31, tsdown (replaces tsup) and Biome (replaces ESLint). The published package still has no dependencies, the same exports and supports Node 18+. Development needs Node 22+.
+
 ## [1.6.4] - 2026-12-24
 
 ### Fixed

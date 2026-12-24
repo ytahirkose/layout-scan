@@ -46,7 +46,7 @@ export function diagnoseStackingContextDetailed(el: Element): DetailedStackingDi
  * ancestors, exempting `:modal`/`:popover-open` top-layer elements and root `isolation: isolate` wrappers.
  */
 export function findTrappedZIndexElements(
-  root: Element | Document = document,
+  root?: Element | Document,
   maxDepth = 200,
   minZIndexThreshold = 50,
 ): StackingIssue[] {

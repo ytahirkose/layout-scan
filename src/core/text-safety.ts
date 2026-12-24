@@ -15,7 +15,7 @@ import type { ReactSourceInfo } from '../types';
 // since arbitrary "flags" can carry hidden ASCII) and one ideographic variation selector directly
 // after a CJK ideograph (a longer run keeps only the ideograph).
 const PAGE_TEXT_RE =
-  // eslint-disable-next-line no-misleading-character-class -- lone ZWNJ/ZWJ/selectors are matched on purpose
+  // biome-ignore lint/suspicious/noMisleadingCharacterClass: lone ZWNJ/ZWJ/selectors are matched on purpose
   /(\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})|(\p{Ideographic})([\u{E0100}-\u{E01EF}]+)|([\p{Cc}\u2028\u2029]+)|(?:(?![\u200C\u200D\uFE0E\uFE0F])[\p{Cf}\p{Default_Ignorable_Code_Point}])+/gu;
 
 // Runs of the kept invisibles (ZWNJ/ZWJ, U+FE0E/U+FE0F). Real text needs at most one
@@ -23,13 +23,16 @@ const PAGE_TEXT_RE =
 // U+1F3F3 U+FE0F U+200D U+1F308; Persian and Indic text use a single ZWNJ/ZWJ), so longer runs —
 // which could encode hidden bits — collapse to that. Applied after the removal pass, so removed
 // characters cannot split a run.
-// eslint-disable-next-line no-misleading-character-class -- lone joiners/selectors are matched on purpose
+// biome-ignore lint/suspicious/noMisleadingCharacterClass: lone joiners/selectors are matched on purpose
 const KEPT_INVISIBLE_RUN_RE = /[\u200C\u200D\uFE0E\uFE0F]{2,}/g;
 
 // The GitHub Actions runner also executes the legacy `##[command]data` syntax, and it looks for it
 // anywhere in a line (not only at the start, as for `::command::`). Applied last, so removed
 // invisible characters cannot reassemble the token.
 const LEGACY_WORKFLOW_COMMAND_RE = /##\[/g;
+
+// Half of a surrogate pair makes `encodeURIComponent` throw (`toWellFormed` needs Node 20).
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 function collapseKeptInvisibles(run: string): string {
   const selector = run[0] === '\uFE0E' || run[0] === '\uFE0F' ? (run[0] as string) : '';
@@ -40,7 +43,8 @@ function collapseKeptInvisibles(run: string): string {
 function cleanPageText(value: string, keepLineBreaks: boolean): string {
   return removeUnsafe(value, keepLineBreaks)
     .replace(KEPT_INVISIBLE_RUN_RE, collapseKeptInvisibles)
-    .replace(LEGACY_WORKFLOW_COMMAND_RE, '## [');
+    .replace(LEGACY_WORKFLOW_COMMAND_RE, '## [')
+    .replace(LONE_SURROGATE_RE, '\uFFFD');
 }
 
 function removeUnsafe(value: string, keepLineBreaks: boolean): string {
@@ -88,6 +92,11 @@ export function sanitizeErrorText(value: unknown): string {
     .join('\n');
 }
 
+/** `slice(0, max)` that never ends on half of a surrogate pair. */
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 /**
  * Defensive re-validation of a `ReactSourceInfo` that may come from an untrusted page or a
  * hand-edited baseline JSON file: keeps only string names / finite non-negative line numbers.
@@ -97,11 +106,11 @@ export function safeReactSource(source: unknown): ReactSourceInfo | undefined {
   const raw = source as Record<string, unknown>;
   const componentName =
     typeof raw.componentName === 'string' && raw.componentName.trim()
-      ? toSingleLine(raw.componentName).trim().slice(0, 120)
+      ? truncate(toSingleLine(raw.componentName).trim(), 120)
       : 'UnknownComponent';
   const fileName =
     typeof raw.fileName === 'string' && raw.fileName.trim()
-      ? toSingleLine(raw.fileName).trim().slice(0, 512)
+      ? truncate(toSingleLine(raw.fileName).trim(), 512)
       : undefined;
   const int = (v: unknown): number | undefined =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
@@ -126,9 +135,7 @@ const MAX_SANITIZE_DEPTH = 32;
 const MAX_PAGE_STRING_CHARS = 4096;
 
 function capPageString(text: string): string {
-  if (text.length <= MAX_PAGE_STRING_CHARS) return text;
-  // never end on half of a surrogate pair
-  return `${text.slice(0, MAX_PAGE_STRING_CHARS - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+  return text.length <= MAX_PAGE_STRING_CHARS ? text : `${truncate(text, MAX_PAGE_STRING_CHARS - 1)}…`;
 }
 
 /**
