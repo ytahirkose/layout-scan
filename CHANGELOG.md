@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-25
+
+### Fixed
+- **A page that opens `alert()`, `confirm()` or `prompt()` could not be audited without Playwright.** The dialog blocked the page and the audit failed after 30 s. The Chrome/Edge fallback now dismisses dialogs (`confirm()` returns `false`, `prompt()` returns `null`), as Playwright does.
+
+### Performance
+- `formatGitHubPrComment()` no longer takes seconds for a very long `url` that is not a valid URL. The same applies to very long `srcRoot` values and selectors.
+
 ## [1.7.3] - 2026-12-25
 
 ### Fixed

@@ -94,6 +94,14 @@ async function auditViewport(
       patterns: [{ urlPattern: "*", requestStage: "Request" }],
     });
   }
+  // Nobody can answer a dialog in a headless browser, and an open one blocks the page. Dismissed
+  // like Playwright does; accepting "beforeunload" lets the navigation it interrupts go on.
+  unsubscribers.push(
+    client.onEvent("Page.javascriptDialogOpening", (params) => {
+      const accept = (params as { type?: string }).type === "beforeunload";
+      client.send("Page.handleJavaScriptDialog", { accept }).catch(() => undefined);
+    }),
+  );
   await client.send("Page.enable");
   await client.send("Runtime.enable");
   await client.send("Network.enable");
@@ -154,7 +162,7 @@ async function auditViewport(
   if (!didLoad) {
     // Like Playwright's `page.goto`: a half-parsed page would pass with "0 issues".
     throw new Error(
-      `${run.url} did not finish loading within ${PAGE_LOAD_TIMEOUT_MS / 1000} s (a script, stylesheet or image that never answers, or an open dialog).`,
+      `${run.url} did not finish loading within ${PAGE_LOAD_TIMEOUT_MS / 1000} s (a script, stylesheet or image that never answers).`,
     );
   }
   const loaderId = navResult?.loaderId;

@@ -24,8 +24,10 @@ export function encodeUriPath(value: string): string {
 
 export function normalizeRoot(srcRoot: string | undefined): string | undefined {
   if (!srcRoot) return undefined;
-  const root = srcRoot.replace(/\\/g, "/").replace(/\/+$/, "");
-  return root || undefined;
+  const root = srcRoot.replace(/\\/g, "/");
+  let end = root.length;
+  while (end > 0 && root[end - 1] === "/") end--;
+  return root.slice(0, end) || undefined;
 }
 
 /**

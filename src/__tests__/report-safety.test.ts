@@ -49,6 +49,15 @@ describe("legacy ##[command] workflow commands", () => {
 });
 
 describe("URL credentials", () => {
+  it("are looked for in linear time in a long text that is not a URL", () => {
+    const text = "://".repeat(100_000);
+    const start = performance.now();
+    expect(redactUrlCredentials(text)).toBe(text);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(redactUrlCredentials("http://u:p@h@bad host")).toBe("http://bad host");
+    expect(redactUrlCredentials("me@x://bad host")).toBe("me@x://bad host");
+  });
+
   it("are removed from URLs and from free-form messages", () => {
     expect(redactUrlCredentials("http://admin:s3cret@host:81/a?b=c@d")).toBe(
       "http://host:81/a?b=c@d",

@@ -107,7 +107,7 @@ export function injectAnnotationOverlayInBrowser(input: AnnotationOverlayInput):
 
   // Resolves plain selectors and `host >>> inner` open-shadow-root selectors emitted by the engine.
   const resolveSelector = (selector: string): Element | null => {
-    const segments = selector.split(/\s*>>>\s*/);
+    const segments = selector.split(">>>").map((segment) => segment.trim());
     let scope: Document | ShadowRoot | null = document;
     let found: Element | null = null;
     for (let i = 0; i < segments.length; i++) {

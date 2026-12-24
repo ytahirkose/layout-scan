@@ -182,7 +182,10 @@ export function redactUrlCredentials(url: string): string {
     return parsed.href;
   } catch {
     // Not a URL (e.g. a raw `/` in the password): drop everything up to the last `@`.
-    return url.replace(/:\/\/.*@/s, "://");
+    // (No regex: `://.*@` takes quadratic time on a long text without `@`.)
+    const start = url.indexOf("://") + 3;
+    const at = url.lastIndexOf("@");
+    return start >= 3 && at >= start ? url.slice(0, start) + url.slice(at + 1) : url;
   }
 }
 
