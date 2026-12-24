@@ -156,6 +156,13 @@ const DESKTOP_VIEWPORT: ViewportSpec = { name: 'desktop', width: 1280, height: 8
 /** Limit for the `load` event of the audited page (Playwright and the Chrome/Edge fallback). */
 const PAGE_LOAD_TIMEOUT_MS = 30_000;
 
+/**
+ * Longest wait, after `load`, for the page's network to go idle (no request for 500 ms). Apps that
+ * import their code dynamically render well after `load`: audited earlier, the empty shell passes.
+ * Bounded because pages that poll or stream are never idle.
+ */
+const NETWORK_IDLE_TIMEOUT_MS = 5_000;
+
 /** Default findings per category listed by the MCP `audit_url` tool. */
 const MCP_DEFAULT_MAX_PER_CATEGORY = 25;
 /** Hard cap on MCP tool text so one call cannot flood an agent's context window. */
@@ -364,6 +371,8 @@ interface NavigationPolicy {
   captureScreenshot: boolean;
   /** Extra Chromium switches (the egress proxy, when an allowlist is active). */
   browserArgs: string[];
+  /** Records a viewport that was audited while its page still had network requests. */
+  onNetworkBusy: (viewport: ViewportSpec) => void;
   /** Records a request refused by the page-level CDP Fetch guard. */
   onBlocked: (url: string) => void;
 }
@@ -578,6 +587,7 @@ interface PlaywrightModuleLike {
       newPage: (opts?: Record<string, unknown>) => Promise<
         PageLike & {
           goto: (url: string, opts?: Record<string, unknown>) => Promise<unknown>;
+          waitForLoadState?: (state: 'networkidle', opts?: { timeout?: number }) => Promise<void>;
           setViewportSize?: (size: { width: number; height: number }) => Promise<void>;
           close: () => Promise<void>;
         }
@@ -1297,6 +1307,20 @@ async function auditViaNodeCdp(
           }),
         );
 
+        // Chrome's own signal, the one behind Playwright's `networkidle`. The loader id tells the
+        // audited document from the initial blank page and from frames.
+        const idleLoaders = new Set<string>();
+        let onIdle: () => void = () => undefined;
+        unsubscribers.push(
+          client.onEvent('Page.lifecycleEvent', (params) => {
+            const event = params as { name?: string; loaderId?: string };
+            if (event?.name !== 'networkIdle' || !event.loaderId) return;
+            idleLoaders.add(event.loaderId);
+            onIdle();
+          }),
+        );
+        await client.send('Page.setLifecycleEventsEnabled', { enabled: true });
+
         const loaded = client.waitForEvent('Page.loadEventFired', PAGE_LOAD_TIMEOUT_MS);
         const navResult = await client.send<{ errorText?: string; loaderId?: string }>(
           'Page.navigate',
@@ -1316,6 +1340,18 @@ async function auditViaNodeCdp(
           throw new Error(
             `${url} did not finish loading within ${PAGE_LOAD_TIMEOUT_MS / 1000} s (a script, stylesheet or image that never answers, or an open dialog).`,
           );
+        }
+        const loaderId = navResult?.loaderId;
+        if (loaderId) {
+          const idle = new Promise<void>((resolve) => {
+            onIdle = () => {
+              if (idleLoaders.has(loaderId)) resolve();
+            };
+            onIdle();
+          });
+          await withDeadline(idle, NETWORK_IDLE_TIMEOUT_MS, 'waiting for the network').catch(() => {
+            nav.onNetworkBusy(vp);
+          });
         }
 
         const evalRes = await client.send<{
@@ -1423,12 +1459,14 @@ async function runAudit(options: AuditUrlOptions): Promise<AuditUrlResult> {
 
   let pageBlockedTotal = 0;
   const pageBlocked: string[] = [];
+  const busyViewports = new Set<string>();
   const nav: NavigationPolicy = {
     allowHttpErrors: options.allowHttpErrors === true,
     allowedHosts: normalizeHostList(options.allowedHosts ?? []),
     allowFileUrls: options.allowFileUrls === true,
     captureScreenshot: options.captureScreenshot === true,
     browserArgs: [],
+    onNetworkBusy: (vp) => busyViewports.add(`${vp.width}x${vp.height}`),
     onBlocked: (blockedUrl: string) => {
       pageBlockedTotal++;
       if (pageBlocked.length < 200) pageBlocked.push(blockedRequestLabel(blockedUrl));
@@ -1453,9 +1491,16 @@ async function runAudit(options: AuditUrlOptions): Promise<AuditUrlResult> {
       pageBlockedTotal + (proxy?.blockedCount() ?? 0) - (proxyBlocked.length - fromPage.length),
       [...pageBlocked, ...fromPage],
     );
-    return blockedWarning
-      ? { ...result, warnings: [...(result.warnings ?? []), blockedWarning] }
-      : result;
+    const warnings = [
+      ...(result.warnings ?? []),
+      ...(busyViewports.size > 0
+        ? [
+            `${[...busyViewports].join(', ')}: the page still had network requests ${NETWORK_IDLE_TIMEOUT_MS / 1000} s after it loaded (polling, streaming or a slow response). It was audited as it was then; if it renders later, raise --wait-cls (waitForClsMs).`,
+          ]
+        : []),
+      ...(blockedWarning ? [blockedWarning] : []),
+    ];
+    return warnings.length > 0 ? { ...result, warnings } : result;
   } finally {
     await proxy?.close();
   }
@@ -1549,6 +1594,9 @@ async function auditUrlWithPolicy(
                 ? (response as { status: () => number }).status()
                 : undefined;
             assertNavigationOk(url, status, nav.allowHttpErrors);
+            await page
+              .waitForLoadState?.('networkidle', { timeout: NETWORK_IDLE_TIMEOUT_MS })
+              .catch(() => nav.onNetworkBusy(vp));
             const report = await evaluateWithDeadline(page as PageLike, auditInput);
             pwReports.push(report);
 

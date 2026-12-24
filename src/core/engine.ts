@@ -3518,9 +3518,9 @@ export function createLayoutEngine() {
       }
     }
 
-    // Fallback for test environments where PerformanceObserver is unavailable/unmocked
+    // Only without an observer: Chrome logs a deprecation warning in the audited page's console.
     if (
-      (!usedObserver || collectedRaw.length === 0) &&
+      !usedObserver &&
       typeof performance !== 'undefined' &&
       typeof performance.getEntriesByType === 'function'
     ) {

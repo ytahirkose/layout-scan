@@ -377,6 +377,33 @@ describe('audit bug fixes', () => {
     });
   });
 
+  it('does not read the deprecated layout-shift timeline when an observer works', async () => {
+    class FakeObserver {
+      static supportedEntryTypes = ['layout-shift'];
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    vi.stubGlobal('PerformanceObserver', FakeObserver);
+    const timeline = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([]);
+    try {
+      await (0, eval)(
+        getBrowserAuditExpression({
+          overflowTolerance: 1,
+          minZIndexThreshold: 50,
+          maxDepth: 200,
+          waitForClsMs: 0,
+        }),
+      );
+      expect(timeline).not.toHaveBeenCalled();
+    } finally {
+      timeline.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   describe('MCP (#9, #10)', () => {
     it('answers initialize with the latest supported version for unknown client versions', async () => {
       const res = await handleMcpMessage({

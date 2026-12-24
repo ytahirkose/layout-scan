@@ -129,7 +129,8 @@ const HUD_STYLES = `
   right: 16px;
   bottom: 16px;
   z-index: 2147483647;
-  width: 348px;
+  box-sizing: border-box;
+  width: 374px;
   max-width: calc(100vw - 32px);
   background: rgba(15, 23, 42, 0.96);
   color: #f8fafc;

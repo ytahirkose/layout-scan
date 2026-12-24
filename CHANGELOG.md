@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-24
+
+### Fixed
+- **Apps that render after the `load` event passed with "0 issues"** because the audit ran on the still empty page (code loaded with a dynamic `import()`, data fetched before the first render). The CLI and the MCP tools now also wait until the network has been idle for 500 ms, for at most 5 s. Pages that keep polling or streaming are audited after 5 s, with a warning. Such apps can get findings they did not get before; each viewport takes about half a second longer.
+- The audit no longer makes Chrome print "Deprecated API for given entry type" in the console of the audited page.
+- The live HUD was wider than the space it had on phones and was cut off on the left.
+
 ## [1.7.1] - 2026-12-24
 
 Findings marked **new** can appear on pages that pass today.

@@ -1,6 +1,6 @@
 # layout-scan Guide & Reference
 
-Complete guide for **`layout-scan` v1.7.1** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
+Complete guide for **`layout-scan` v1.7.2** — zero-dependency CSS geometry & layout bug X-ray for humans and AI coding agents.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/layout-scan/)**
 - **[Changelog →](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)**
@@ -57,6 +57,8 @@ npx layout-scan --help          # Show all CLI flags (also: npx layout-scan chec
 Reports are always written to stdout (or `-o`/`--output <file>`), even when the audit fails; errors go to stderr.
 
 **Exit codes (v1.6):** `0` pass, `1` layout bugs (with `--baseline`: only NEW blocking findings), `2` the audit could not run — usage error, navigation failure, HTTP `>= 400` page, unreadable baseline, I/O error. Error pages (404/500, auth walls) are no longer audited as if they were the app; pass `--allow-http-errors` to audit them anyway.
+
+**When the page counts as ready (v1.7.2):** after the `load` event the audit waits until no request has been running for 500 ms (at most 5 s), then `--wait-cls`. If your app renders even later, raise `--wait-cls`. `auditPageLayout(page)` in Playwright audits the page as it is: wait for your content first.
 
 **Mobile emulation & warnings (v1.6):** viewports narrower than 768px are emulated as touch devices that honour `<meta name="viewport">`, with Playwright and with the Chrome fallback alike. A page without the tag lays out at 980px like on a real phone, and the CLI prints a `## WARNINGS` line (stderr for non-agent formats). URLs need an explicit scheme (`http://`, `https://` or `file://`); only `localhost`/`127.0.0.1` shortcuts such as `localhost:3000` get `http://` automatically. A bare name like `example.com` is rejected with a hint, never guessed (a file name must not turn into a DNS lookup).
 
