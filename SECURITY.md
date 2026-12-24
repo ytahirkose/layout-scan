@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.7.x` (latest `1.7.5`) | Yes |
+| `1.7.x` (latest `1.7.6`) | Yes |
 | `1.6.x` | Security fixes only |
 | `1.5.x` | Security fixes only |
 | `< 1.5.0` | No (upgrade to `1.7.x`) |
