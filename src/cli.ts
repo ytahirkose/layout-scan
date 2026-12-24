@@ -966,6 +966,9 @@ function cdpLiveBrowser(child: ReturnType<typeof spawn>, userDataDir: string): L
         }
         await exited;
       }
+      // Helpers that can outlive Chrome (crashpad, an updater) inherit this pipe: without this the
+      // CLI prints its result but does not exit until they do.
+      child.stderr?.destroy();
       try {
         fs.rmSync(userDataDir, RM_PROFILE_OPTIONS);
       } catch {
@@ -987,13 +990,21 @@ function cdpLiveBrowser(child: ReturnType<typeof spawn>, userDataDir: string): L
   };
 }
 
+/**
+ * Set while a signal stops the running browsers, and kept set when the process then terminates:
+ * audits that start meanwhile (queued MCP calls) are refused instead of launching a new browser.
+ */
 let stoppingOnSignal = false;
+
+/** Throws when a signal is stopping the process (see {@link stoppingOnSignal}). */
+function assertNotStopping(): void {
+  if (stoppingOnSignal) throw new Error('layout-scan is shutting down (interrupted by a signal).');
+}
 
 function onCleanupSignal(signal: NodeJS.Signals): void {
   if (stoppingOnSignal) return;
   stoppingOnSignal = true;
   void stopAllLiveBrowsers().finally(() => {
-    stoppingOnSignal = false;
     uninstallBrowserCleanup();
     // Without other listeners, keep Node's default behaviour for the signal: terminate.
     if (process.listenerCount(signal) === 0) {
@@ -1002,7 +1013,10 @@ function onCleanupSignal(signal: NodeJS.Signals): void {
       } catch {
         process.exit(128 + (os.constants.signals[signal] ?? 1));
       }
+      return;
     }
+    // A host process handles the signal itself and keeps running: allow later audits.
+    stoppingOnSignal = false;
   });
 }
 
@@ -1127,6 +1141,7 @@ async function auditViaNodeCdp(
     );
   }
 
+  assertNotStopping();
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-scan-cdp-'));
   const sandboxRequested = process.platform === 'linux' && isSandboxRequested();
   const args = buildCdpLaunchArgs(userDataDir, nav.browserArgs);
@@ -1410,12 +1425,30 @@ async function auditUrlWithPolicy(
   let capturedScreenshot: Uint8Array | null = null;
   let capturedFromFailure = false;
   const pw = await tryLoadPlaywright();
+  assertNotStopping();
 
   if (pw?.chromium?.launch) {
     type LaunchFn = NonNullable<NonNullable<PlaywrightModuleLike['chromium']>['launch']>;
     let browser: Awaited<ReturnType<LaunchFn>> | null = null;
+    // Registered before the launch, so a signal during it waits (bounded) for the browser and
+    // closes it, which also removes Playwright's temporary profile and artifacts directories.
+    // A launch that never settles is abandoned after the close limit; Playwright kills such a
+    // browser itself when the process exits.
+    let launching: ReturnType<LaunchFn> | undefined;
+    const live: LiveBrowser = {
+      stop: async () => {
+        const started = launching
+          ? await withDeadline(launching, PW_CLOSE_TIMEOUT_MS, 'waiting for the browser launch').catch(() => null)
+          : null;
+        if (started) {
+          await withDeadline(started.close(), PW_CLOSE_TIMEOUT_MS, 'closing the browser').catch(() => undefined);
+        }
+      },
+      killSync: () => undefined,
+    };
+    registerLiveBrowser(live);
     try {
-      browser = await pw.chromium.launch({
+      launching = pw.chromium.launch({
         headless: true,
         timeout: PW_STEP_TIMEOUT_MS,
         // layout-scan stops the browser itself on these signals (see registerLiveBrowser) and
@@ -1426,7 +1459,11 @@ async function auditUrlWithPolicy(
         ...(process.platform === 'linux' && isSandboxRequested() ? { chromiumSandbox: true } : {}),
         ...(nav.browserArgs.length > 0 ? { args: nav.browserArgs } : {}),
       });
-    } catch {
+      browser = await launching;
+      assertNotStopping();
+    } catch (error) {
+      await releaseLiveBrowser(live);
+      if (stoppingOnSignal) throw error;
       // Playwright is installed but its browser cannot launch (e.g. `playwright-core` without
       // downloaded browsers): fall back to a locally installed Chrome/Edge via CDP.
       browser = null;
@@ -1434,12 +1471,6 @@ async function auditUrlWithPolicy(
 
     if (browser) {
       const launched = browser;
-      // Playwright kills its browsers on process exit by itself; killSync has nothing to add.
-      const live: LiveBrowser = {
-        stop: () => withDeadline(launched.close(), PW_CLOSE_TIMEOUT_MS, 'closing the browser').catch(() => undefined),
-        killSync: () => undefined,
-      };
-      registerLiveBrowser(live);
       try {
         const pwReports: LayoutReport[] = [];
         for (const vp of viewports) {

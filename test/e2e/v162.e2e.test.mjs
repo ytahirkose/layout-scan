@@ -253,3 +253,97 @@ describe.skipIf(!fs.existsSync(cli) || process.platform === 'win32')('1.6.2: MCP
     expect(res).toEqual({ code: 0, sig: null });
   });
 });
+
+// Final pre-release review (L1/L2): fakes only, no real browser needed.
+describe.skipIf(!fs.existsSync(cli) || process.platform === 'win32')('1.6.2: exit and shutdown edge cases (R4-final L1, L2)', () => {
+  it('check exits even when a helper of the browser keeps the stderr pipe open (L1)', async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-l1-'));
+    const helperPidFile = path.join(work, 'helper.pid');
+    const fakeBrowser = path.join(work, 'browser.sh');
+    // The "browser" leaves a helper behind that inherits stderr (like crashpad) and then exits.
+    fs.writeFileSync(fakeBrowser, `#!/bin/sh\nsleep 60 &\necho $! > "${helperPidFile}"\nexit 1\n`, { mode: 0o755 });
+    try {
+      const started = Date.now();
+      const res = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [cli, 'check', 'http://127.0.0.1:9/', '--viewport', '375x812'], {
+          cwd: work,
+          env: { ...process.env, LAYOUT_SCAN_BROWSER_PATH: fakeBrowser, TMPDIR: work },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        let stderr = '';
+        child.stderr.on('data', (c) => (stderr += c));
+        child.on('exit', (code) => resolve({ code, stderr }));
+      });
+      expect(res.code).toBe(2);
+      expect(res.stderr).toContain('exited early');
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(fs.readdirSync(work).filter((f) => f.startsWith('layout-scan-cdp-'))).toEqual([]);
+    } finally {
+      try {
+        process.kill(Number(fs.readFileSync(helperPidFile, 'utf8')), 'SIGKILL');
+      } catch {
+        // already gone
+      }
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  // Fake Playwright whose launch creates a "profile" directory, settles after LAUNCH_MS (or never)
+  // and removes the directory on close(); every launch is logged.
+  const SLOW_LAUNCH_PLAYWRIGHT = `
+const fs = require('fs'); const path = require('path');
+const dir = process.env.LS_FAKE_DIR; const ms = Number(process.env.LS_LAUNCH_MS);
+module.exports.chromium = {
+  launch: () => {
+    fs.appendFileSync(path.join(dir, 'launches.log'), 'launch\\n');
+    const profile = fs.mkdtempSync(path.join(dir, 'pw-profile-'));
+    const browser = {
+      newPage: async () => ({ goto: () => new Promise(() => {}), url: () => '', evaluate: async () => ({}), close: async () => {} }),
+      close: async () => fs.rmSync(profile, { recursive: true, force: true }),
+    };
+    // a real hanging launch holds a child process; an interval stands in for it
+    return ms < 0 ? new Promise(() => setInterval(() => {}, 1000)) : new Promise((r) => setTimeout(() => r(browser), ms));
+  },
+};
+`;
+
+  function slowPlaywrightDir() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-l2-'));
+    const pkg = path.join(dir, 'node_modules', 'playwright');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"playwright","version":"0.0.0","main":"index.js"}');
+    fs.writeFileSync(path.join(pkg, 'index.js'), SLOW_LAUNCH_PLAYWRIGHT);
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"t","private":true}');
+    return dir;
+  }
+
+  for (const [label, launchMs, args, queued] of [
+    ['check, signal during a slow launch', 1_500, ['check', 'http://fake.test/'], 0],
+    ['mcp with queued calls, signal during the first launch', 1_500, ['mcp'], 3],
+    ['check, launch that never settles', -1, ['check', 'http://fake.test/'], 0],
+  ]) {
+    it(`${label}: the signal ends the process, nothing is left behind (L2)`, async () => {
+      const dir = slowPlaywrightDir();
+      try {
+        const child = spawn(process.execPath, [cli, ...args], {
+          cwd: dir,
+          env: { ...process.env, LS_FAKE_DIR: dir, LS_LAUNCH_MS: String(launchMs) },
+          stdio: ['pipe', 'ignore', 'ignore'],
+        });
+        const exited = new Promise((r) => child.on('exit', (code, sig) => r({ code, sig })));
+        for (let i = 1; i <= queued; i++) child.stdin.write(auditCall(i, `http://fake.test/${i}`));
+        for (let i = 0; i < 50 && !fs.existsSync(path.join(dir, 'launches.log')); i++) await wait(100);
+        await wait(300);
+        child.kill('SIGTERM');
+        const res = await Promise.race([exited, wait(20_000).then(() => 'still running')]);
+        if (res === 'still running') child.kill('SIGKILL');
+        expect(res).toEqual({ code: null, sig: 'SIGTERM' });
+        await wait(300);
+        expect(fs.readFileSync(path.join(dir, 'launches.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+        if (launchMs >= 0) expect(fs.readdirSync(dir).filter((f) => f.startsWith('pw-profile-'))).toEqual([]);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
