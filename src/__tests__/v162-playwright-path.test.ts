@@ -65,7 +65,10 @@ describe('1.6.2: Playwright path with a page that blocks the screenshot step', (
         () => (outcome = 'resolved'),
         (error: Error) => (outcome = error),
       );
-    for (let i = 0; i < 400 && outcome === 'pending'; i++) {
+    // Bounded by real time (Date is not faked), not by a step count: on a slow CI runner loading the
+    // fake package from disk takes longer than a few hundred ticks, and the clock must keep moving.
+    const started = Date.now();
+    while (outcome === 'pending' && Date.now() - started < 20_000) {
       await new Promise((r) => setImmediate(r));
       await vi.advanceTimersByTimeAsync(500);
     }
