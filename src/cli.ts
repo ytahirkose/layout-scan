@@ -371,6 +371,19 @@ export function blockedRequestLabel(rawUrl: string): string {
   }
 }
 
+/**
+ * Hosts Chrome contacts on its own (updates, sign-in, variations, model downloads), refused by the
+ * egress proxy on every run. They are left out of the warning, which is about the page: requests
+ * of the page itself are reported by the page-level guard before they reach the proxy.
+ */
+const BROWSER_SERVICE_HOST =
+  /^(?:(?:clients\d*|accounts|android\.clients|safebrowsing|mtalk|www)\.google\.com|www\.gstatic\.com|(?:[\w-]+-pa|update|safebrowsing|content-autofill)\.googleapis\.com|(?:redirector|edgedl\.me)\.gvt1\.com):(?:80|443)$/;
+
+/** Whether a label recorded by the egress proxy is Chrome's own background traffic. */
+export function isBrowserServiceLabel(label: string): boolean {
+  return BROWSER_SERVICE_HOST.test(label);
+}
+
 /** Warning line summarizing requests refused by the allowlist, or `null` when none were. */
 export function formatBlockedWarning(total: number, labels: readonly string[]): string | null {
   if (total <= 0) return null;
@@ -1400,9 +1413,11 @@ export async function auditUrlWithBrowser(
   }
   try {
     const result = await auditUrlWithPolicy(url, viewports, maxCls, checkA11y, screenshotPath, auditInput, nav);
+    const proxyBlocked = proxy?.blocked ?? [];
+    const fromPage = proxyBlocked.filter((label) => !isBrowserServiceLabel(label));
     const blockedWarning = formatBlockedWarning(
-      pageBlockedTotal + (proxy?.blockedCount() ?? 0),
-      [...pageBlocked, ...(proxy?.blocked ?? [])],
+      pageBlockedTotal + (proxy?.blockedCount() ?? 0) - (proxyBlocked.length - fromPage.length),
+      [...pageBlocked, ...fromPage],
     );
     return blockedWarning
       ? { ...result, warnings: [...(result.warnings ?? []), blockedWarning] }

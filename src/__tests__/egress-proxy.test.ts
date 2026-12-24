@@ -4,7 +4,7 @@ import net from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { egressProxyBrowserArgs, startEgressProxy, type EgressProxy } from '../core/egress-proxy';
 import { parseAllowedHosts } from '../core/host-allowlist';
-import { blockedRequestLabel, formatBlockedWarning } from '../cli';
+import { blockedRequestLabel, formatBlockedWarning, isBrowserServiceLabel } from '../cli';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -138,6 +138,54 @@ describe('egress proxy', () => {
     const out = await raw(proxy.port, `CONNECT 127.0.0.1:${up.port} HTTP/1.1\r\n\r\n`, undefined, 3000);
     expect(out).toMatch(/200 Connection Established/);
     expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  it('1.6.3: malformed, cut-off and missing responses fail one request, fast, and never the process', async () => {
+    const server = net.createServer((sock) => {
+      sock.on('error', () => undefined);
+      sock.on('data', (d) => {
+        const path = d.toString().split(' ')[1] ?? '';
+        if (path === '/s000') sock.end('HTTP/1.1 000 X\r\nContent-Length: 0\r\n\r\n');
+        else if (path === '/s099') sock.end('HTTP/1.1 099 Odd\r\nContent-Length: 0\r\n\r\n');
+        else if (path === '/cut') sock.end('HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc');
+        else if (path === '/s101') sock.write('HTTP/1.1 101 Switching\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n');
+        else if (path === '/none') sock.end();
+        else sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise<void>((r) => server.close(() => r())));
+    const port = (server.address() as net.AddressInfo).port;
+    const proxy = await proxyFor([`127.0.0.1:${port}`]);
+    const get = async (path: string) => {
+      const t0 = Date.now();
+      // keep-alive on purpose: only the proxy may end a cut-off response
+      const out = await new Promise<string>((resolve) => {
+        const req = http.get({ host: '127.0.0.1', port: proxy.port, path: `http://127.0.0.1:${port}${path}`, agent: false }, (res) => {
+          res.on('error', () => resolve(`${res.statusCode} cut`));
+          res.on('end', () => resolve(`${res.statusCode}`));
+          res.resume();
+        });
+        req.on('error', () => resolve('error'));
+      });
+      expect(Date.now() - t0).toBeLessThan(3000);
+      return out;
+    };
+    expect(await get('/s000')).toBe('502');
+    expect(await get('/s099')).toBe('502');
+    expect(await get('/s101')).toBe('502');
+    expect(await get('/none')).toBe('502');
+    expect(await get('/cut')).toBe('200 cut');
+    expect(await get('/ok')).toBe('200');
+  });
+
+  it("1.6.3: tells Chrome's own background hosts from the page's", () => {
+    for (const l of ['clients2.google.com:443', 'clients2.google.com:80', 'accounts.google.com:443', 'update.googleapis.com:443', 'www.gstatic.com:443']) {
+      expect(isBrowserServiceLabel(l), l).toBe(true);
+    }
+    for (const l of ['fonts.googleapis.com:443', 'fonts.gstatic.com:443', 'www.google.com:8080', 'clients2.google.com.evil.test:443', 'maps.googleapis.com:443']) {
+      expect(isBrowserServiceLabel(l), l).toBe(false);
+    }
   });
 
   it('launches Chrome with the switches that actually exist', () => {

@@ -181,6 +181,11 @@ export function startEgressProxy(
       res.end('Blocked by layout-scan --allowed-hosts');
       return;
     }
+    const badGateway = (): void => {
+      if (res.headersSent || res.destroyed) return;
+      res.writeHead(502, { 'content-length': '0' });
+      res.end();
+    };
     const headers = stripHopByHop(req.headers);
     headers.host = target.host; // never forward a client-chosen Host for another authority
     const upstream = http.request(
@@ -192,14 +197,28 @@ export function startEgressProxy(
         headers,
       },
       (upstreamRes) => {
-        res.writeHead(upstreamRes.statusCode ?? 502, stripHopByHop(upstreamRes.headers));
+        // A response cut off by the server must not leave the browser waiting for the rest.
+        upstreamRes.on('error', () => res.destroy());
+        upstreamRes.on('close', () => {
+          if (!upstreamRes.complete) res.destroy();
+        });
+        try {
+          // Throws for a status outside 100-999 or header values Node refuses to send: that fails
+          // this one request, never the process (an MCP server keeps running).
+          res.writeHead(upstreamRes.statusCode ?? 502, stripHopByHop(upstreamRes.headers));
+        } catch {
+          upstream.destroy();
+          badGateway();
+          return;
+        }
         upstreamRes.pipe(res);
       },
     );
+    // Closed without a response (e.g. an unrequested `101 Switching Protocols`)
+    upstream.on('close', badGateway);
     upstream.on('socket', (socket) => track(socket));
     upstream.on('error', () => {
-      if (!res.headersSent) res.writeHead(502);
-      res.end();
+      badGateway();
     });
     // Streaming responses (EventSource, chunked fetch) must end when the browser goes away.
     res.on('close', () => upstream.destroy());

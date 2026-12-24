@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-24
+
+### Fixed
+- **With `--allowed-hosts`, a malformed response could end the process.** A page resource on an allowed host that answered with an invalid HTTP status (`000`, `099`) threw inside the egress proxy; an MCP server exited and queued calls got no answer. Only that request fails now (502).
+- **With `--allowed-hosts`, a response the server cut off stalled the audit for about 25 s.** The proxy now ends it for the browser at once, as without the proxy. The same goes for connections closed without a response.
+- The "request(s) to unlisted hosts were refused" warning no longer appears on every run because of Chrome's own background requests (updates, sign-in, `clients2.google.com`, …). They are still refused.
+
 ## [1.6.2] - 2026-12-24
 
 ### Fixed
