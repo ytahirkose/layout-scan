@@ -1,3 +1,4 @@
+import { toSingleLine } from './text-safety';
 import type {
   ContrastIssue,
   LayoutReport,
@@ -298,7 +299,7 @@ function viewportWarning(diff: LayoutReportDiff): string {
 export function formatDiffForAgent(diff: LayoutReportDiff): string {
   const clsSign = diff.clsDelta > 0 ? '+' : '';
   const clsFlag = diff.clsRegressed ? ' [CLS REGRESSION]' : '';
-  const header = `[layout-scan diff] ${diff.currentUrl} (${diff.currentViewport.width}x${diff.currentViewport.height}) — +${diff.addedCount} new, -${diff.resolvedCount} resolved, ${diff.unchangedCount} persisting | CLS ${diff.baselineClsTotal.toFixed(3)} -> ${diff.currentClsTotal.toFixed(3)} (${clsSign}${diff.clsDelta.toFixed(3)})${clsFlag}`;
+  const header = toSingleLine(`[layout-scan diff] ${diff.currentUrl} (${diff.currentViewport.width}x${diff.currentViewport.height}) — +${diff.addedCount} new, -${diff.resolvedCount} resolved, ${diff.unchangedCount} persisting | CLS ${diff.baselineClsTotal.toFixed(3)} -> ${diff.currentClsTotal.toFixed(3)} (${clsSign}${diff.clsDelta.toFixed(3)})${clsFlag}`);
 
   if (!diff.hasRegressions && diff.resolvedCount === 0) {
     return diff.viewportMismatch
@@ -371,5 +372,6 @@ export function formatDiffForAgent(diff: LayoutReportDiff): string {
     }
   }
 
-  return lines.join('\n');
+  // Baseline files can be edited by hand: their strings are no more trusted than a page's.
+  return lines.map((line) => toSingleLine(line)).join('\n');
 }

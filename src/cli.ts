@@ -13,11 +13,17 @@ import {
   DEFAULT_PAGE_AUDIT_MAX_DEPTH,
   evaluatePageWithPageLike,
   getBrowserAuditExpression,
+  toTrustedReport,
   type PageAuditInput,
 } from './core/page-audit';
 import { formatGitHubPrComment } from './core/pr-comment';
 import { formatSarif } from './core/sarif';
-import { sanitizeErrorText, sanitizePageValue, toSingleLine } from './core/text-safety';
+import {
+  redactCredentialsInText,
+  redactUrlCredentials,
+  sanitizeErrorText,
+  toSingleLine,
+} from './core/text-safety';
 import { egressProxyBrowserArgs, startEgressProxy, type EgressProxy } from './core/egress-proxy';
 import { createRequestGuard, normalizeHostList, parseAllowedHosts } from './core/host-allowlist';
 
@@ -626,7 +632,8 @@ function findBrowserExecutable(): string | null {
     candidates.push(
       path.join(progFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       path.join(progFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      // Without LOCALAPPDATA this would be a path relative to the (untrusted) working directory.
+      ...(localAppData ? [path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
       path.join(progFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       path.join(progFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     );
@@ -647,7 +654,7 @@ function findBrowserExecutable(): string | null {
     }
   }
 
-  const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter((dir) => path.isAbsolute(dir));
   const binNames =
     process.platform === 'win32'
       ? ['chrome.exe', 'msedge.exe']
@@ -1325,10 +1332,10 @@ async function auditViaNodeCdp(
           throw new Error('Browser evaluation returned an empty layout report.');
         }
 
-        // The page controls its JS world (it can replace `CSS.escape`): sanitize every string.
-        const report = sanitizePageValue(evalRes.result.value);
+        // The page controls its JS world (it can replace `CSS.escape`): check the shape and sanitize every string.
+        const report = toTrustedReport(evalRes.result.value);
         if (!report.url || report.url === 'about:blank') {
-          report.url = url;
+          report.url = redactUrlCredentials(url);
         }
         reports.push(report);
 
@@ -1369,6 +1376,19 @@ async function auditViaNodeCdp(
 export async function auditUrlWithBrowser(
   options: AuditUrlOptions,
 ): Promise<AuditUrlResult> {
+  try {
+    return await runAudit(options);
+  } catch (error) {
+    // Our own messages and Playwright's call log quote the full URL, basic-auth password included.
+    if (error instanceof Error) {
+      error.message = redactCredentialsInText(error.message);
+      if (typeof error.stack === 'string') error.stack = redactCredentialsInText(error.stack);
+    }
+    throw error;
+  }
+}
+
+async function runAudit(options: AuditUrlOptions): Promise<AuditUrlResult> {
   const url = normalizeCheckUrl(options.url);
   const viewports =
     options.viewports && options.viewports.length > 0
@@ -1564,7 +1584,7 @@ async function auditUrlWithPolicy(
   const warnings = collectAuditWarnings(viewports, reports);
   const passed = !reports.some((report) => doesReportFail(report, maxCls, checkA11y));
   return {
-    url,
+    url: redactUrlCredentials(url),
     passed,
     maxCls,
     reports,
@@ -2417,6 +2437,7 @@ function checkMcpUrlPolicy(rawUrl: string, deps: McpServerDeps): string | null {
     return error instanceof Error ? error.message : String(error);
   }
   if (parsed.protocol === 'file:') {
+    if (parsed.hostname) return `file:// URLs with a remote host ("${parsed.hostname}") are not supported.`;
     return policy.allowFileUrls
       ? null
       : 'file:// URLs are disabled for the MCP server. Restart it with `layout-scan mcp --allow-file-urls` (or LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1) to allow local files.';
@@ -2712,24 +2733,36 @@ export async function handleMcpMessage(
               ? Math.floor(args.maxPerCategory)
               : 5;
           const includeRects = args.includeRects === true;
-          const snapshots = result.reports.map((r) =>
-            formatAgentSnapshot(r, {
-              format: snapshotFormat,
-              maxPerCategory,
-              includeRects,
-            }),
-          );
-          const text =
-            snapshotFormat === 'json'
-              ? snapshots.length === 1
-                ? (snapshots[0] ?? '{}')
-                : JSON.stringify({
-                    url: result.url,
-                    passed: result.passed,
-                    maxCls: result.maxCls,
-                    snapshots: snapshots.map((s) => JSON.parse(s) as unknown),
-                  })
-              : `${capText(snapshots.join('\n\n'), MCP_MAX_TEXT_CHARS)}\n\nstatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`;
+          const render = (limit: number): string[] =>
+            result.reports.map((r) =>
+              formatAgentSnapshot(r, { format: snapshotFormat, maxPerCategory: limit, includeRects }),
+            );
+          const renderJson = (limit: number): string => {
+            const items = render(limit);
+            return items.length === 1
+              ? (items[0] ?? '{}')
+              : JSON.stringify({
+                  url: result.url,
+                  passed: result.passed,
+                  maxCls: result.maxCls,
+                  snapshots: items.map((s) => JSON.parse(s) as unknown),
+                });
+          };
+          let text: string;
+          if (snapshotFormat === 'json') {
+            // JSON cannot be cut like text: list fewer findings until it fits the cap.
+            let limit = Math.min(maxPerCategory, MCP_MAX_TEXT_CHARS);
+            text = renderJson(limit);
+            while (text.length > MCP_MAX_TEXT_CHARS && limit > 1) {
+              limit = Math.floor(limit / 2);
+              text = renderJson(limit);
+            }
+            if (text.length > MCP_MAX_TEXT_CHARS) {
+              throw new Error('the JSON snapshot exceeds the output cap; use format "text" or fewer viewports.');
+            }
+          } else {
+            text = `${capText(render(maxPerCategory).join('\n\n'), MCP_MAX_TEXT_CHARS)}\n\nstatus: ${result.passed ? 'PASS' : 'FAIL'} (maxCls=${result.maxCls})`;
+          }
 
           return {
             jsonrpc: '2.0',

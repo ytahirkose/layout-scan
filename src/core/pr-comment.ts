@@ -1,4 +1,4 @@
-import { toSingleLine } from './text-safety';
+import { redactUrlCredentials, toSingleLine } from './text-safety';
 import { formatForAgent } from './agent-format';
 import type { BaselineVerdict } from './baseline';
 import {
@@ -125,7 +125,7 @@ export function formatGitHubPrComment(
     return `## ⚠️ ${title} — No Reports\n\nNo layout audit reports were provided.`;
   }
 
-  const targetUrl = sanitizeInlineCode(options.url ?? '') || sanitizeInlineCode(reportList[0]?.url ?? '');
+  const targetUrl = sanitizeInlineCode(redactUrlCredentials(options.url || reportList[0]?.url || ''));
   const baseline = options.baseline;
   const baselineUpdated = !baseline && options.baselineUpdated === true;
   const baselineEntryFor = (report: LayoutReport, index: number) => {
@@ -206,16 +206,16 @@ export function formatGitHubPrComment(
     const failed = baseline
       ? (entry?.newBlockingIssues ?? 0) > 0
       : isReportFailed(report, maxCls, failOn);
-    const viewportLabel = `${report.viewport.width}x${report.viewport.height}`;
+    const viewportLabel = `${Number(report.viewport.width)}x${Number(report.viewport.height)}`;
     const statusLabel = failed ? (baselineUpdated ? '📝 Recorded' : '❌ Fail') : '✅ Pass';
     const newCell = baseline ? ` ${entry?.newBlockingIssues ?? 0} |` : '';
     if (showA11yColumns) {
       lines.push(
-        `| ${viewportLabel} | ${report.clsTotal.toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} | ${report.touchTargets?.length ?? 0} | ${report.contrast?.length ?? 0} |${newCell} ${statusLabel} |`,
+        `| ${viewportLabel} | ${Number(report.clsTotal).toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} | ${report.touchTargets?.length ?? 0} | ${report.contrast?.length ?? 0} |${newCell} ${statusLabel} |`,
       );
     } else {
       lines.push(
-        `| ${viewportLabel} | ${report.clsTotal.toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} |${newCell} ${statusLabel} |`,
+        `| ${viewportLabel} | ${Number(report.clsTotal).toFixed(3)} | ${report.overflow.length} | ${report.sticky.length} | ${report.stacking.length} |${newCell} ${statusLabel} |`,
       );
     }
   });

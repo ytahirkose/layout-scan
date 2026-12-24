@@ -104,7 +104,8 @@ export function isHostAllowed(entries: readonly AllowedHost[], hostname: string,
 /**
  * Returns a predicate deciding whether the browser may request `url` under a host allowlist:
  * `data:`/`blob:`/`about:` are local and always allowed; `http(s):`/`ws(s):` only for listed
- * hosts (and ports, when an entry has one); `file:` only with `allowFileUrls`; every other
+ * hosts (and ports, when an entry has one); `file:` only with `allowFileUrls` and
+ * without a remote host; every other
  * scheme is blocked. An empty allowlist allows every http(s)/ws(s) host.
  */
 export function createRequestGuard(
@@ -125,7 +126,8 @@ export function createRequestGuard(
       case 'about:':
         return true;
       case 'file:':
-        return allowFileUrls;
+        // `file://server/share` is a UNC path on Windows: it would open an SMB connection.
+        return allowFileUrls && parsed.hostname === '';
       case 'http:':
       case 'https:':
       case 'ws:':

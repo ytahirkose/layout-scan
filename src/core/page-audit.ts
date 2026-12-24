@@ -1,4 +1,4 @@
-import { sanitizeErrorText, sanitizePageValue } from './text-safety';
+import { redactUrlCredentials, sanitizeErrorText, sanitizePageValue, toSingleLine } from './text-safety';
 import engineSource from 'virtual:layout-scan-engine-source';
 import type { PageAuditInput } from './engine';
 import type { LayoutReport, PageLike, PlaywrightAuditOptions } from '../types';
@@ -87,6 +87,59 @@ export function toPageAuditInput(options: PlaywrightAuditOptions = {}): PageAudi
   };
 }
 
+const REPORT_LISTS = ['overflow', 'sticky', 'stacking', 'cls', 'touchTargets', 'contrast'] as const;
+
+/** Issue fields that formatters print as numbers (outside code spans, or with `toFixed`). */
+const NUMERIC_ISSUE_FIELDS: ReadonlySet<string> = new Set([
+  'overflowPx', 'viewportWidth', 'left', 'right', 'x', 'y', 'width', 'height', 'dx', 'dy',
+  'value', 'startTime', 'minRequired', 'nearestNeighborGapPx', 'contrastRatio', 'requiredRatio',
+  'fontSizePx', 'zIndex',
+]);
+
+function coerceIssueNumbers(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  for (const [key, child] of Object.entries(value)) {
+    if (child && typeof child === 'object') coerceIssueNumbers(child);
+    else if (NUMERIC_ISSUE_FIELDS.has(key) && typeof child !== 'number') {
+      (value as Record<string, unknown>)[key] = 0;
+    }
+  }
+}
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * Turns the raw value returned by the in-page audit into a trusted `LayoutReport`: strings are
+ * sanitized and capped, and the shape is checked. The page runs the audit in its own JavaScript
+ * world (it can redefine `clientWidth` to return a string of Markdown, for example), so a field
+ * typed as a number is only trusted after this check. Used by the Playwright and the CDP path.
+ */
+export function toTrustedReport(raw: unknown): LayoutReport {
+  const report = sanitizePageValue(raw) as LayoutReport | null | undefined;
+  const valid =
+    !!report &&
+    typeof report === 'object' &&
+    typeof report.url === 'string' &&
+    !!report.viewport &&
+    isFiniteNumber(report.viewport.width) &&
+    isFiniteNumber(report.viewport.height) &&
+    isFiniteNumber(report.clsTotal) &&
+    isFiniteNumber(report.totalIssues) &&
+    isFiniteNumber(report.timestamp) &&
+    (report.omittedContentOverflows === undefined || isFiniteNumber(report.omittedContentOverflows)) &&
+    REPORT_LISTS.every((name) => {
+      const list: unknown = report[name];
+      if (list === undefined) return name === 'touchTargets' || name === 'contrast';
+      return Array.isArray(list) && list.every((item) => !!item && typeof item === 'object');
+    });
+  if (!valid) {
+    throw new Error('[layout-scan] Browser evaluation returned an invalid layout report.');
+  }
+  for (const name of REPORT_LISTS) for (const issue of report[name] ?? []) coerceIssueNumbers(issue);
+  return report;
+}
+
 /**
  * Evaluates a page via a Playwright/Puppeteer-compatible `PageLike` instance using the
  * shared self-contained browser evaluator.
@@ -116,16 +169,12 @@ export async function evaluatePageWithPageLike(
     }
     throw new Error(sanitizeErrorText(String(error)));
   }
-  const report = sanitizePageValue(raw);
-
-  if (!report || typeof report !== 'object' || !Array.isArray(report.overflow)) {
-    throw new Error('[layout-scan] Browser evaluation returned an invalid layout report.');
-  }
+  const report = toTrustedReport(raw);
 
   if ((!report.url || report.url === 'about:blank') && typeof page.url === 'function') {
     const pageUrl = page.url();
     if (pageUrl) {
-      report.url = pageUrl;
+      report.url = redactUrlCredentials(toSingleLine(pageUrl));
     }
   }
 

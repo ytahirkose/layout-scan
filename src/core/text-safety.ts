@@ -26,6 +26,11 @@ const PAGE_TEXT_RE =
 // eslint-disable-next-line no-misleading-character-class -- lone joiners/selectors are matched on purpose
 const KEPT_INVISIBLE_RUN_RE = /[\u200C\u200D\uFE0E\uFE0F]{2,}/g;
 
+// The GitHub Actions runner also executes the legacy `##[command]data` syntax, and it looks for it
+// anywhere in a line (not only at the start, as for `::command::`). Applied last, so removed
+// invisible characters cannot reassemble the token.
+const LEGACY_WORKFLOW_COMMAND_RE = /##\[/g;
+
 function collapseKeptInvisibles(run: string): string {
   const selector = run[0] === '\uFE0E' || run[0] === '\uFE0F' ? (run[0] as string) : '';
   const joiner = /[\u200C\u200D]/.exec(run.slice(selector.length))?.[0] ?? '';
@@ -33,7 +38,9 @@ function collapseKeptInvisibles(run: string): string {
 }
 
 function cleanPageText(value: string, keepLineBreaks: boolean): string {
-  return removeUnsafe(value, keepLineBreaks).replace(KEPT_INVISIBLE_RUN_RE, collapseKeptInvisibles);
+  return removeUnsafe(value, keepLineBreaks)
+    .replace(KEPT_INVISIBLE_RUN_RE, collapseKeptInvisibles)
+    .replace(LEGACY_WORKFLOW_COMMAND_RE, '## [');
 }
 
 function removeUnsafe(value: string, keepLineBreaks: boolean): string {
@@ -58,8 +65,9 @@ function removeUnsafe(value: string, keepLineBreaks: boolean): string {
 /**
  * Removes control, line-separator and invisible format characters from a page-controlled string
  * (selector, React component name, file name, browser error) so it can never start a new line
- * in agent output, CI logs (GitHub `::error` workflow commands) or Markdown, send terminal escape
- * sequences, or carry hidden text. Controls become a space; invisible characters are removed.
+ * in agent output, CI logs (GitHub `::error` workflow commands) or Markdown, form a legacy
+ * `##[command]` workflow command (written as `## [command]`), send terminal escape sequences, or
+ * carry hidden text. Controls become a space; invisible characters are removed.
  * Non-strings become `''`.
  */
 export function toSingleLine(value: unknown): string {
@@ -114,15 +122,24 @@ export function stripControlChars(value: string): string {
 
 const MAX_SANITIZE_DEPTH = 32;
 
+/** Longest page-produced string kept in a report (a page can set a URL or an id of any length). */
+const MAX_PAGE_STRING_CHARS = 4096;
+
+function capPageString(text: string): string {
+  if (text.length <= MAX_PAGE_STRING_CHARS) return text;
+  // never end on half of a surrogate pair
+  return `${text.slice(0, MAX_PAGE_STRING_CHARS - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+}
+
 /**
  * Returns a copy of a page-produced value (e.g. a `LayoutReport` returned by `page.evaluate`) in
- * which every string is passed through {@link toSingleLine}. The page runs the audit in its own
+ * which every string is passed through {@link toSingleLine} and capped at 4096 characters. The page runs the audit in its own
  * JavaScript world and could replace globals such as `CSS.escape`, so selectors, messages and
  * fixes are never trusted to be free of control/escape characters. Non-JSON values are dropped.
  */
 export function sanitizePageValue<T>(value: T): T {
   const walk = (input: unknown, depth: number): unknown => {
-    if (typeof input === 'string') return toSingleLine(input);
+    if (typeof input === 'string') return capPageString(toSingleLine(input));
     if (input === null || typeof input === 'number' || typeof input === 'boolean') return input;
     if (depth >= MAX_SANITIZE_DEPTH || typeof input !== 'object') return undefined;
     if (Array.isArray(input)) return input.map((item) => walk(item, depth + 1));
@@ -130,9 +147,27 @@ export function sanitizePageValue<T>(value: T): T {
     for (const key of Object.keys(input as Record<string, unknown>)) {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
       const next = walk((input as Record<string, unknown>)[key], depth + 1);
-      if (next !== undefined) out[toSingleLine(key)] = next;
+      if (next !== undefined) out[capPageString(toSingleLine(key))] = next;
     }
     return out;
   };
   return walk(value, 0) as T;
+}
+
+/** Removes `user:password@` from a URL that will be printed, returned or written to a file. */
+export function redactUrlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return url;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.href;
+  } catch {
+    return redactCredentialsInText(url);
+  }
+}
+
+/** Removes `user:password@` from every URL quoted in a free-form (error) message. */
+export function redactCredentialsInText(text: string): string {
+  return text.replace(/(:\/\/)[^\s/?#\\"'`<>]{1,2048}@/g, '$1');
 }
