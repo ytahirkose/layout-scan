@@ -35,7 +35,9 @@ export function bundleEngineSource() {
 }
 
 function virtualModuleCode() {
-  return `export default ${JSON.stringify(bundleEngineSource())};\n`;
+  // Not a plain string literal: Rolldown inlines constant strings at every use, which would put
+  // several copies of the ~115 kB engine into each bundle.
+  return `export default [${JSON.stringify(bundleEngineSource())}].join('');\n`;
 }
 
 /** Rollup-style plugin (tsdown, Vite, Vitest) resolving `virtual:layout-scan-engine-source`. */

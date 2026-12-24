@@ -43,6 +43,13 @@ function audit(file) {
 }
 const fixture = (name) => path.join(root, 'test/fixtures', name);
 
+describe.skipIf(!fs.existsSync(cli))('built bundles', () => {
+  it.each(['cli.cjs', 'playwright.js', 'playwright.cjs'])('%s embeds the engine source once', (file) => {
+    const code = fs.readFileSync(path.join(root, 'dist', file), 'utf8');
+    expect(code.split('var __layoutScanEngineModule = ')).toHaveLength(2);
+  });
+});
+
 describe.skipIf(!runnable).concurrent('1.7.0 in a real browser', () => {
   it('does not report working layouts', async () => {
     const { code, report } = await audit(fixture('v17-healthy.html'));
