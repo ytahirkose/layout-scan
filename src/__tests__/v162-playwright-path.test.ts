@@ -57,7 +57,7 @@ describe('1.6.2: Playwright path with a page that blocks the screenshot step', (
     const run = cli
       .auditUrlWithBrowser({
         url: 'http://fake.test/',
-        viewports: [{ width: 375, height: 812 }],
+        viewports: [{ name: 'mobile', width: 375, height: 812 }],
         captureScreenshot: true,
         waitForClsMs: 0,
       })
