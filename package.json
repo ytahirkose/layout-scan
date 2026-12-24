@@ -1,7 +1,7 @@
 {
   "name": "layout-scan",
   "mcpName": "io.github.ytahirkose/layout-scan",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, broken position: sticky, WCAG touch targets & color contrast — with agent snapshots, MCP server, CLI URL checker, baseline gating, SARIF / GitHub annotations, and Playwright CI assertions.",
   "type": "module",
   "main": "./dist/index.cjs",

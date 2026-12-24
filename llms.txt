@@ -1,4 +1,4 @@
-# layout-scan (v1.6.3)
+# layout-scan (v1.6.4)
 
 > Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 

@@ -81,7 +81,10 @@ function isReportLike(value: unknown): value is LayoutReport {
     Array.isArray(r.sticky) &&
     Array.isArray(r.stacking) &&
     Array.isArray(r.cls) &&
-    typeof r.clsTotal === 'number'
+    typeof r.clsTotal === 'number' &&
+    [r.overflow, r.sticky, r.stacking, r.cls, r.touchTargets ?? [], r.contrast ?? []].every(
+      (list) => Array.isArray(list) && list.every((item) => typeof item === 'object' && item !== null),
+    )
   );
 }
 

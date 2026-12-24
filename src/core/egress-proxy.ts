@@ -32,6 +32,8 @@ export interface EgressProxyOptions {
   idleTimeoutMs?: number;
 }
 
+/** Same limit as Chrome (Node's default of 16 KB would turn large cookies / CSP headers into errors). */
+const MAX_HEADER_SIZE = 256 * 1024;
 const MAX_BLOCKED_LOG = 200;
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
 
@@ -165,7 +167,7 @@ export function startEgressProxy(
     return ok;
   };
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer({ maxHeaderSize: MAX_HEADER_SIZE }, (req, res) => {
     // Plain-HTTP proxy requests use the absolute form: GET http://host:port/path HTTP/1.1
     let target: URL;
     try {
@@ -191,6 +193,7 @@ export function startEgressProxy(
     const upstream = http.request(
       {
         ...connectOptions(authority.host, authority.port),
+        maxHeaderSize: MAX_HEADER_SIZE,
         agent: false, // private connection per request: nothing survives in a shared keep-alive pool
         method: req.method,
         path: `${target.pathname}${target.search}`,

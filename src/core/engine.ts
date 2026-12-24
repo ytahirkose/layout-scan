@@ -172,7 +172,9 @@ export function createLayoutEngine() {
   const CONTAIN_STACKING_RE = /\b(layout|paint|strict|content)\b/i;
   const WILL_CHANGE_STACKING_RE =
     /\b(transform|opacity|filter|backdrop-filter|z-index|perspective|clip-path|mask|mix-blend-mode|isolation|translate|scale|rotate)\b/i;
-  const CONTAINER_TYPE_RE = /\b(size|inline-size)\b/i;
+  /** `will-change` values that make an element the containing block of fixed descendants. */
+  const WILL_CHANGE_CAPTOR_RE =
+    /(?:^|[\s,])(?:-webkit-)?(transform|transform-style|translate|scale|rotate|perspective|filter|backdrop-filter|contain)(?=[\s,]|$)/i;
   const REACT_INTERNAL_FRAME_RE =
     /node_modules[/\\](?:react|react-dom|scheduler)|react[_-]jsx-dev-runtime|react\.development|react-dom\.development|\b(?:jsxDEV|jsxWithValidation|jsxWithValidationStatic|jsxWithValidationDynamic|createElementWithValidation|react-stack-top-frame)\b/i;
 
@@ -914,15 +916,6 @@ export function createLayoutEngine() {
       };
     }
 
-    const containerType = readStyleProperty(style, 'container-type');
-    if (containerType && CONTAINER_TYPE_RE.test(containerType)) {
-      return {
-        reason: `container-type: ${containerType} creates a stacking context`,
-        property: 'container-type',
-        value: containerType,
-      };
-    }
-
     const transformStyle = readStyleProperty(style, 'transform-style');
     if (transformStyle === 'preserve-3d') {
       return {
@@ -943,6 +936,46 @@ export function createLayoutEngine() {
     }
 
     return null;
+  };
+
+  /** The property that makes an element the containing block of its `position: fixed` descendants. */
+  const getFixedCaptor = (
+    style: CSSStyleDeclaration,
+  ): { property: string; value: string; reason: string } | null => {
+    for (const rule of NON_NONE_STACKING_PROPS) {
+      if (!FIXED_CAPTOR_PROPS.has(rule.displayProp)) continue;
+      for (const prop of rule.props) {
+        const value = readStyleProperty(style, prop);
+        if (value && value !== 'none') {
+          return { property: rule.displayProp, value, reason: rule.reason };
+        }
+      }
+    }
+    const contain = readStyleProperty(style, 'contain');
+    if (contain && CONTAIN_STACKING_RE.test(contain)) {
+      return { property: 'contain', value: contain, reason: `contain: ${contain} creates a stacking context` };
+    }
+    const willChange = readStyleProperty(style, 'will-change');
+    if (willChange && WILL_CHANGE_CAPTOR_RE.test(willChange)) {
+      return {
+        property: 'will-change',
+        value: willChange,
+        reason: `will-change: ${willChange} creates a stacking context`,
+      };
+    }
+    return null;
+  };
+
+  /**
+   * With `overflow: visible` on `<html>`, the overflow of `<body>` applies to the viewport:
+   * `<body>` itself is no scroll container and does not affect `position: sticky`.
+   */
+  const isBodyOverflowPropagated = (ctx: ScanContext): boolean => {
+    const rootStyle = ctx.getStyle(document.documentElement);
+    if (!rootStyle) return false;
+    const { overflowX, overflowY } = readOverflowValues(rootStyle);
+    const isVisible = (value: string): boolean => value === '' || value === 'visible';
+    return isVisible(overflowX) && isVisible(overflowY);
   };
 
   const buildStackingFix = (
@@ -1019,8 +1052,11 @@ export function createLayoutEngine() {
             };
             stackingChain.push(info);
             chainElements.push(cursor);
-            if (!fixedCaptor && FIXED_CAPTOR_PROPS.has(trigger.property)) {
-              fixedCaptor = { info, element: cursor };
+            if (!fixedCaptor) {
+              // Looked up separately: `trigger` is only the first reason (e.g. `position: sticky`
+              // on a header whose `backdrop-filter` captures the fixed child)
+              const captor = getFixedCaptor(ancStyle);
+              if (captor) fixedCaptor = { info: { ...info, ...captor }, element: cursor };
             }
           }
         }
@@ -1211,9 +1247,10 @@ export function createLayoutEngine() {
       const trapEl =
         trap === diagnosis.trappedBy ? trappedByElement : fixedCaptor.element;
 
-      const isCaptorTrap = FIXED_CAPTOR_PROPS.has(trap.property);
+      const isCaptorTrap = trapEl === fixedCaptor.element;
+      const shown = isCaptorTrap ? fixedCaptor.info : trap;
       const message = isCaptorTrap
-        ? `${diagnosis.elementSelector} (position: fixed, z-index: ${zIndexRaw}) is captured inside ${trap.selector} (${trap.property}: ${trap.value}), breaking viewport fixed positioning.`
+        ? `${diagnosis.elementSelector} (position: fixed, z-index: ${zIndexRaw}) is captured inside ${shown.selector} (${shown.property}: ${shown.value}), breaking viewport fixed positioning.`
         : `${diagnosis.rootCause} Also captured by ${fixedCaptor.info.selector} (${fixedCaptor.info.property}: ${fixedCaptor.info.value}).`;
 
       const issue: StackingIssue = {
@@ -1221,11 +1258,11 @@ export function createLayoutEngine() {
         severity: 'high',
         selector: diagnosis.elementSelector,
         zIndex: numericZIndex ?? 0,
-        trappedBySelector: trap.selector,
-        trappedByReason: trap.reason,
-        trappedByProperty: trap.property,
-        trappedByValue: trap.value,
-        trappedByZIndex: trap.zIndex,
+        trappedBySelector: shown.selector,
+        trappedByReason: shown.reason,
+        trappedByProperty: shown.property,
+        trappedByValue: shown.value,
+        trappedByZIndex: shown.zIndex,
         stackingChain: diagnosis.stackingChain,
         ...(diagnosis.reactSource ? { reactSource: diagnosis.reactSource } : {}),
         ...(trap.reactSource ? { trappedByReactSource: trap.reactSource } : {}),
@@ -1344,6 +1381,7 @@ export function createLayoutEngine() {
     // 2. Ancestor overflow check (Note: `overflow: clip` does NOT break sticky!)
     let ancestor: Element | null = getComposedParent(el);
     while (ancestor && ancestor !== document.documentElement) {
+      if (ancestor === document.body && isBodyOverflowPropagated(ctx)) break;
       const ancStyle = ctx.getStyle(ancestor);
       if (ancStyle) {
         const { overflow, overflowX, overflowY } = readOverflowValues(ancStyle);
@@ -1500,23 +1538,6 @@ export function createLayoutEngine() {
     return issues;
   };
 
-  const isFixedCaptorAncestor = (style: CSSStyleDeclaration): boolean => {
-    for (const rule of NON_NONE_STACKING_PROPS) {
-      if (!FIXED_CAPTOR_PROPS.has(rule.displayProp)) continue;
-      for (const prop of rule.props) {
-        const value = readStyleProperty(style, prop);
-        if (value && value !== 'none') return true;
-      }
-    }
-    const contain = readStyleProperty(style, 'contain');
-    if (contain && CONTAIN_STACKING_RE.test(contain)) return true;
-    const willChange = readStyleProperty(style, 'will-change');
-    if (willChange && willChange !== 'auto' && WILL_CHANGE_STACKING_RE.test(willChange)) {
-      return true;
-    }
-    return false;
-  };
-
   const isClippedByAncestor = (
     el: Element,
     elIsFixed: boolean,
@@ -1537,7 +1558,7 @@ export function createLayoutEngine() {
           }
           break;
         }
-        if (elIsFixed && !fixedContainingBlockFound && isFixedCaptorAncestor(style)) {
+        if (elIsFixed && !fixedContainingBlockFound && getFixedCaptor(style)) {
           fixedContainingBlockFound = true;
         }
         const canClipElement = !elIsFixed || fixedContainingBlockFound;

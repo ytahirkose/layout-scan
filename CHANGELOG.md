@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-24
+
+### Fixed
+- **Captured `position: fixed` elements were missed when the ancestor had another stacking reason too**, e.g. a sticky header with `backdrop-filter`, or `opacity` plus `transform`. They were reported as latent, or not at all.
+- **`body { overflow-x: hidden }` no longer makes every working sticky element fail.** With `overflow: visible` on `html`, the overflow of `body` applies to the viewport.
+- **False positives:** `will-change: opacity` (and other values that do not affect fixed elements) is no longer reported as capturing fixed elements, and `container-type` is no longer treated as a stacking context (current browsers do not create one).
+- SARIF: findings on different siblings (`li:nth-of-type(1)`, `(2)`, …) in the same viewport are separate results; only the first one was listed.
+- With `--allowed-hosts`, response headers above 16 KB no longer fail with 502 (limit now 256 KB, as in Chrome).
+- A damaged baseline file gives the baseline error instead of "Cannot read properties of null".
+
 ## [1.6.3] - 2026-12-24
 
 ### Fixed

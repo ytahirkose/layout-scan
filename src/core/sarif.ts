@@ -663,18 +663,34 @@ function dedupeKey(result: SarifResult): string {
  * listing every viewport in `properties.viewports` and keeping the most severe level.
  */
 function dedupeResults(results: SarifResult[]): SarifResult[] {
-  const byKey = new Map<string, SarifResult>();
+  // The fingerprint ignores `:nth-of-type()`, so siblings share a key. Within one viewport they are
+  // separate findings; across viewports the same selector is merged first, then the rest in order.
+  const selectorOf = (r: SarifResult): string => String(r.properties.selector ?? '');
+  const viewportOf = (r: SarifResult): string => String(r.properties.viewport ?? '');
+  const groups = new Map<string, SarifResult[]>();
+  const selectors = new Set<string>(); // selectors reported per key and viewport
+  for (const result of results) {
+    selectors.add(JSON.stringify([dedupeKey(result), viewportOf(result), selectorOf(result)]));
+  }
   const ordered: SarifResult[] = [];
   for (const result of results) {
+    const viewport = viewportOf(result);
     const key = dedupeKey(result);
-    const viewport = String(result.properties.viewport ?? '');
-    const existing = byKey.get(key);
+    const group = groups.get(key) ?? [];
+    groups.set(key, group);
+    const existing =
+      group.find((r) => selectorOf(r) === selectorOf(result)) ??
+      group.find(
+        (r) =>
+          !(r.properties.viewports as string[]).includes(viewport) &&
+          !selectors.has(JSON.stringify([key, viewport, selectorOf(r)])),
+      );
     if (!existing) {
       const copy: SarifResult = {
         ...result,
         properties: { ...result.properties, viewports: viewport ? [viewport] : [] },
       };
-      byKey.set(key, copy);
+      group.push(copy);
       ordered.push(copy);
       continue;
     }

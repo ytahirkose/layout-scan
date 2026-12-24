@@ -150,6 +150,7 @@ describe('egress proxy', () => {
         else if (path === '/cut') sock.end('HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc');
         else if (path === '/s101') sock.write('HTTP/1.1 101 Switching\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n');
         else if (path === '/none') sock.end();
+        else if (path === '/big') sock.end(`HTTP/1.1 200 OK\r\nX-Big: ${'a'.repeat(20_000)}\r\nContent-Length: 0\r\n\r\n`);
         else sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
       });
     });
@@ -161,7 +162,7 @@ describe('egress proxy', () => {
       const t0 = Date.now();
       // keep-alive on purpose: only the proxy may end a cut-off response
       const out = await new Promise<string>((resolve) => {
-        const req = http.get({ host: '127.0.0.1', port: proxy.port, path: `http://127.0.0.1:${port}${path}`, agent: false }, (res) => {
+        const req = http.get({ host: '127.0.0.1', port: proxy.port, path: `http://127.0.0.1:${port}${path}`, agent: false, maxHeaderSize: 64_000 }, (res) => {
           res.on('error', () => resolve(`${res.statusCode} cut`));
           res.on('end', () => resolve(`${res.statusCode}`));
           res.resume();
@@ -176,11 +177,12 @@ describe('egress proxy', () => {
     expect(await get('/s101')).toBe('502');
     expect(await get('/none')).toBe('502');
     expect(await get('/cut')).toBe('200 cut');
+    expect(await get('/big')).toBe('200');
     expect(await get('/ok')).toBe('200');
   });
 
   it("1.6.3: tells Chrome's own background hosts from the page's", () => {
-    for (const l of ['clients2.google.com:443', 'clients2.google.com:80', 'accounts.google.com:443', 'update.googleapis.com:443', 'www.gstatic.com:443']) {
+    for (const l of ['clients2.google.com:443', 'clients2.google.com:80', 'accounts.google.com:443', 'update.googleapis.com:443', 'www.gstatic.com:443', 'www.google.com:443']) {
       expect(isBrowserServiceLabel(l), l).toBe(true);
     }
     for (const l of ['fonts.googleapis.com:443', 'fonts.gstatic.com:443', 'www.google.com:8080', 'clients2.google.com.evil.test:443', 'maps.googleapis.com:443']) {

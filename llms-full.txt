@@ -1,4 +1,4 @@
-# layout-scan (v1.6.3) — Complete LLM & Agent Reference
+# layout-scan (v1.6.4) — Complete LLM & Agent Reference
 
 > Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
 
@@ -99,7 +99,7 @@ Uses a build-time bundled IIFE of `createLayoutEngine` (`virtual:layout-scan-eng
 
 ### 1. Stacking Context & Trapped `z-index`
 Triggers checked:
-`position: fixed`, `position: sticky`, positioned + numeric `z-index`, flex/grid child + numeric `z-index`, `opacity < 1` (including `%`), `transform`, `translate`, `scale`, `rotate`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `view-transition-name`, `mix-blend-mode != normal`, `contain: layout|paint|strict|content`, `will-change` of stacking props, `container-type: size|inline-size`, `transform-style: preserve-3d`, `isolation: isolate`.
+`position: fixed`, `position: sticky`, positioned + numeric `z-index`, flex/grid child + numeric `z-index`, `opacity < 1` (including `%`), `transform`, `translate`, `scale`, `rotate`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `view-transition-name`, `mix-blend-mode != normal`, `contain: layout|paint|strict|content`, `will-change` of stacking props, `transform-style: preserve-3d`, `isolation: isolate`.
 
 Safeguards:
 - `:modal` / `:popover-open` top-layer elements exempt.
