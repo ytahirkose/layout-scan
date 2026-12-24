@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://ytahirkose.github.io/layout-scan/",
-  "version": "1.7.4",
+  "version": "1.7.5",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "layout-scan",
-      "version": "1.7.4",
+      "version": "1.7.5",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

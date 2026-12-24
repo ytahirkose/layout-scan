@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.5] - 2026-12-25
+
+### Fixed
+- Discard trailing bytes of oversized (>10 MiB) MCP stdio lines until newline using UTF-8 byte length.
+- Bound the DevTools stderr buffer to a 64 KiB sliding tail in `waitForDevToolsPort`.
+- Account for `window.scrollX` when ignoring wide elements in `inspectDocumentOverflow`.
+- Added request timeouts for CDP `/json/new` (10 s) and `/json/close` (5 s), `--ignore-scripts` in `deploy-demo.yml`, and simplified `README.md`.
+
 ## [1.7.4] - 2026-12-25
 
 ### Fixed
