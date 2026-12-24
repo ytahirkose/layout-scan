@@ -102,6 +102,14 @@ export function isHostAllowed(entries: readonly AllowedHost[], hostname: string,
 }
 
 /**
+ * `file://server/share` and `file:////server/share` name another machine (a UNC path on Windows):
+ * opening one would start an SMB connection outside the egress proxy.
+ */
+export function isRemoteFileUrl(url: URL): boolean {
+  return url.protocol === 'file:' && (url.hostname !== '' || /^\/(?:\/|%5c|%2f)/i.test(url.pathname));
+}
+
+/**
  * Returns a predicate deciding whether the browser may request `url` under a host allowlist:
  * `data:`/`blob:`/`about:` are local and always allowed; `http(s):`/`ws(s):` only for listed
  * hosts (and ports, when an entry has one); `file:` only with `allowFileUrls` and
@@ -126,8 +134,7 @@ export function createRequestGuard(
       case 'about:':
         return true;
       case 'file:':
-        // `file://server/share` is a UNC path on Windows: it would open an SMB connection.
-        return allowFileUrls && parsed.hostname === '';
+        return allowFileUrls && !isRemoteFileUrl(parsed);
       case 'http:':
       case 'https:':
       case 'ws:':

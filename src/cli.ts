@@ -25,7 +25,9 @@ import {
   toSingleLine,
 } from './core/text-safety';
 import { egressProxyBrowserArgs, startEgressProxy, type EgressProxy } from './core/egress-proxy';
-import { createRequestGuard, normalizeHostList, parseAllowedHosts } from './core/host-allowlist';
+import { createRequestGuard, normalizeHostList, parseAllowedHosts,
+  isRemoteFileUrl,
+} from './core/host-allowlist';
 
 export { createRequestGuard, normalizeHostList } from './core/host-allowlist';
 import { countBlockingIssues, isLayoutReportFailing } from './core/verdict';
@@ -150,6 +152,9 @@ const EXIT_ERROR = 2;
 
 const MOBILE_VIEWPORT: ViewportSpec = { name: 'mobile', width: 375, height: 812 };
 const DESKTOP_VIEWPORT: ViewportSpec = { name: 'desktop', width: 1280, height: 800 };
+
+/** Limit for the `load` event of the audited page (Playwright and the Chrome/Edge fallback). */
+const PAGE_LOAD_TIMEOUT_MS = 30_000;
 
 /** Default findings per category listed by the MCP `audit_url` tool. */
 const MCP_DEFAULT_MAX_PER_CATEGORY = 25;
@@ -536,7 +541,8 @@ export function normalizeCheckUrl(rawUrl: string): string {
   try {
     parsed = new URL(candidate);
   } catch {
-    throw new Error(`Invalid URL "${rawUrl}". ${invalidUrlHint(trimmed)}`);
+    const shown = redactUrlCredentials(trimmed);
+    throw new Error(`Invalid URL "${shown}". ${invalidUrlHint(shown)}`);
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
@@ -844,25 +850,27 @@ class SimpleCdpClient {
     };
   }
 
-  waitForEvent(method: string, timeoutMs = 20_000): Promise<void> {
-    if (this.closed) return Promise.resolve();
+  /** Resolves with whether the event arrived before the timeout. */
+  waitForEvent(method: string, timeoutMs = 20_000): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false);
     return new Promise((resolve) => {
       let settled = false;
       const set = this.eventListeners.get(method) ?? new Set();
       this.eventListeners.set(method, set);
 
-      const finish = () => {
+      const finish = (arrived: boolean) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         set.delete(listener);
-        this.eventCancelers.delete(finish);
-        resolve();
+        this.eventCancelers.delete(cancel);
+        resolve(arrived);
       };
 
-      const listener = () => finish();
-      const timer = setTimeout(finish, timeoutMs);
-      this.eventCancelers.add(finish);
+      const cancel = () => finish(false);
+      const listener = () => finish(true);
+      const timer = setTimeout(cancel, timeoutMs);
+      this.eventCancelers.add(cancel);
       set.add(listener);
     });
   }
@@ -1289,7 +1297,7 @@ async function auditViaNodeCdp(
           }),
         );
 
-        const loaded = client.waitForEvent('Page.loadEventFired', 25_000);
+        const loaded = client.waitForEvent('Page.loadEventFired', PAGE_LOAD_TIMEOUT_MS);
         const navResult = await client.send<{ errorText?: string; loaderId?: string }>(
           'Page.navigate',
           { url },
@@ -1298,11 +1306,17 @@ async function auditViaNodeCdp(
           // e.g. net::ERR_CONNECTION_REFUSED — never audit Chrome's error page as if it were the app.
           throw new Error(`Navigation to ${url} failed: ${navResult.errorText}`);
         }
-        await loaded;
+        const didLoad = await loaded;
         const mainResponse =
           documentResponses.find((r) => navResult?.loaderId && r.loaderId === navResult.loaderId) ??
           documentResponses[0];
         assertNavigationOk(url, mainResponse?.status, nav.allowHttpErrors);
+        if (!didLoad) {
+          // Like Playwright's `page.goto`: a half-parsed page would pass with "0 issues".
+          throw new Error(
+            `${url} did not finish loading within ${PAGE_LOAD_TIMEOUT_MS / 1000} s (a script, stylesheet or image that never answers, or an open dialog).`,
+          );
+        }
 
         const evalRes = await client.send<{
           result?: { value?: LayoutReport; description?: string };
@@ -1529,7 +1543,7 @@ async function auditUrlWithPolicy(
               await withDeadline(installPlaywrightRequestGuard(page, nav), PW_STEP_TIMEOUT_MS, 'installing the host allowlist');
             }
             // Navigation / timeout / evaluation errors are real failures: surface them.
-            const response = await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
+            const response = await page.goto(url, { waitUntil: 'load', timeout: PAGE_LOAD_TIMEOUT_MS });
             const status =
               response && typeof (response as { status?: unknown }).status === 'function'
                 ? (response as { status: () => number }).status()
@@ -1795,7 +1809,7 @@ function parseCheckArgs(argv: string[]):
     } else if (!url) {
       url = arg;
     } else {
-      return { ok: false, error: `Unexpected argument: ${arg}` };
+      return { ok: false, error: `Unexpected argument: ${redactUrlCredentials(arg)}` };
     }
   }
 
@@ -2437,7 +2451,7 @@ function checkMcpUrlPolicy(rawUrl: string, deps: McpServerDeps): string | null {
     return error instanceof Error ? error.message : String(error);
   }
   if (parsed.protocol === 'file:') {
-    if (parsed.hostname) return `file:// URLs with a remote host ("${parsed.hostname}") are not supported.`;
+    if (isRemoteFileUrl(parsed)) return 'file:// URLs with a remote host are not supported.';
     return policy.allowFileUrls
       ? null
       : 'file:// URLs are disabled for the MCP server. Restart it with `layout-scan mcp --allow-file-urls` (or LAYOUT_SCAN_MCP_ALLOW_FILE_URLS=1) to allow local files.';

@@ -35,8 +35,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test
+      # Build first: some unit tests run the built CLI and are skipped without it.
       - run: npm run build
+      - run: npm test
       - name: Smoke-test the built CLI and package contents
         run: |
           node dist/cli.cjs --version

@@ -10,7 +10,7 @@ import {
   sanitizePageValue,
   toSingleLine,
 } from '../core/text-safety';
-import type { LayoutReport, OverflowIssue } from '../types';
+import type { LayoutReport, OverflowIssue, StackingIssue } from '../types';
 
 const overflow = (selector: string): OverflowIssue => ({
   type: 'overflow',
@@ -44,6 +44,7 @@ describe('legacy ##[command] workflow commands', () => {
     expect(toSingleLine('##\u200B[error]x')).not.toContain('##[');
     expect(toSingleLine('###[error]x')).not.toContain('##[');
     expect(JSON.stringify(sanitizePageValue({ url: '##[add-mask]a' }))).not.toContain('##[');
+    expect(toSingleLine('#x##vso[task.complete]')).toBe('#x## vso[task.complete]');
   });
 });
 
@@ -51,6 +52,10 @@ describe('URL credentials', () => {
   it('are removed from URLs and from free-form messages', () => {
     expect(redactUrlCredentials('http://admin:s3cret@host:81/a?b=c@d')).toBe('http://host:81/a?b=c@d');
     expect(redactUrlCredentials('http://host/a')).toBe('http://host/a');
+    // not valid URLs, but still quoted in "Invalid URL" errors
+    expect(redactUrlCredentials('http://u:pa/ss@host/')).toBe('http://host/');
+    expect(redactUrlCredentials('http://u:pa ss@bad host/')).toBe('http://bad host/');
+    expect(redactCredentialsInText("goto http://u:pa'ss@h/x failed")).toBe('goto http://h/x failed');
     expect(redactCredentialsInText('goto "http://u:p%40w@h/x" failed')).toBe('goto "http://h/x" failed');
     expect(redactCredentialsInText('see https://h/@scope and a@b.c')).toBe('see https://h/@scope and a@b.c');
   });
@@ -86,11 +91,48 @@ describe('page-produced report shape', () => {
     for (const raw of bad) expect(() => toTrustedReport(raw)).toThrow('invalid layout report');
   });
 
-  it('coerces numeric issue fields and keeps valid reports unchanged', () => {
+  it('rejects text in numeric issue fields and keeps valid reports unchanged', () => {
     const good = report({ overflow: [overflow('#a')], totalIssues: 1 });
     expect(toTrustedReport(good)).toEqual(good);
     const raw = { ...good, overflow: [{ ...overflow('#a'), overflowPx: 'x', rect: { left: 'y', right: 1, width: 1 } }] };
-    expect(toTrustedReport(raw).overflow[0]).toMatchObject({ overflowPx: 0, rect: { left: 0, right: 1 } });
+    expect(() => toTrustedReport(raw)).toThrow('invalid layout report');
+  });
+
+  it('keeps the z-index strings of a stacking chain (1.7.0 turned them into 0)', () => {
+    const link = { selector: '#p', tagName: 'div', numericZIndex: null, reason: 'r', property: 'transform', value: 'v' };
+    const stacking: StackingIssue = {
+      type: 'stacking',
+      selector: '#a',
+      zIndex: 9999,
+      trappedBySelector: '#p',
+      trappedByReason: 'r',
+      trappedByProperty: 'transform',
+      trappedByValue: 'v',
+      trappedByZIndex: 'auto',
+      stackingChain: [
+        { ...link, zIndex: 'auto' },
+        { ...link, zIndex: '1', numericZIndex: 1 },
+      ],
+      message: 'm',
+      suggestedFix: 'f',
+    };
+    const good = report({ stacking: [stacking], totalIssues: 1 });
+    expect(toTrustedReport(good)).toEqual(good);
+  });
+
+  it('rejects issues that would crash a formatter and drops unknown top-level keys', () => {
+    const cls = { type: 'cls', value: 1, startTime: 1, message: 'm', suggestedFix: 'f' };
+    expect(() => toTrustedReport({ ...report(), cls: [cls] })).toThrow('invalid layout report');
+    for (const selector of [{ toString: 'x' }, ['a'], undefined]) {
+      const raw = { ...report(), overflow: [{ ...overflow('#a'), selector }] };
+      expect(() => toTrustedReport(raw)).toThrow('invalid layout report');
+    }
+    expect(toTrustedReport({ ...report(), passed: true })).not.toHaveProperty('passed');
+  });
+
+  it('accepts reports without the optional lists', () => {
+    const { touchTargets: _t, contrast: _c, ...old } = report();
+    expect(toTrustedReport(old)).toEqual(old);
   });
 
   it('caps every string without splitting a surrogate pair', () => {
@@ -117,6 +159,8 @@ describe('file URLs with a remote host', () => {
     expect(guard('file:///tmp/a.html')).toBe(true);
     expect(guard('file://localhost/tmp/a.html')).toBe(true);
     expect(guard('file://attacker.example/share/x')).toBe(false);
+    expect(guard('file:////attacker.example/share/x')).toBe(false);
+    expect(guard('file:///\\\\attacker.example/share/x')).toBe(false);
     let audited = false;
     const res = await handleMcpMessage(
       {

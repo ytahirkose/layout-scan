@@ -1,43 +1,35 @@
 // Build-time helper: bundles `src/core/engine.ts` into a standalone IIFE string so the
 // browser-side audit evaluator never depends on `Function.prototype.toString()` of code
 // that consumers' bundlers, minifiers, or coverage instrumentation may have rewritten.
-import { buildSync } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { build } from 'rolldown';
 
 export const ENGINE_SOURCE_VIRTUAL_ID = 'virtual:layout-scan-engine-source';
 export const ENGINE_GLOBAL_NAME = '__layoutScanEngineModule';
 
 const entryPath = fileURLToPath(new URL('../src/core/engine-browser-entry.ts', import.meta.url));
 
-let cached = null;
-
-/** Returns the bundled engine IIFE source (`var __layoutScanEngineModule = (() => { ... })();`). */
-export function bundleEngineSource() {
-  if (cached) return cached;
-  const result = buildSync({
-    entryPoints: [entryPath],
-    bundle: true,
-    format: 'iife',
-    globalName: ENGINE_GLOBAL_NAME,
+/** Returns the bundled engine IIFE source (`var __layoutScanEngineModule = (function() { ... })();`). */
+export async function bundleEngineSource() {
+  const { output } = await build({
+    input: entryPath,
     platform: 'browser',
-    target: 'es2020',
+    transform: { target: 'es2020' },
     write: false,
-    minify: false,
-    legalComments: 'none',
     logLevel: 'silent',
+    output: { format: 'iife', name: ENGINE_GLOBAL_NAME, exports: 'named', comments: false },
   });
-  const file = result.outputFiles?.[0];
-  if (!file?.text.includes(ENGINE_GLOBAL_NAME)) {
+  const code = output[0]?.code;
+  if (!code?.includes(`var ${ENGINE_GLOBAL_NAME} = `)) {
     throw new Error('[layout-scan build] Failed to bundle the browser engine source.');
   }
-  cached = file.text;
-  return cached;
+  return code;
 }
 
-function virtualModuleCode() {
+async function virtualModuleCode() {
   // Not a plain string literal: Rolldown inlines constant strings at every use, which would put
   // several copies of the ~115 kB engine into each bundle.
-  return `export default [${JSON.stringify(bundleEngineSource())}].join('');\n`;
+  return `export default [${JSON.stringify(await bundleEngineSource())}].join('');\n`;
 }
 
 /** Rollup-style plugin (tsdown, Vite, Vitest) resolving `virtual:layout-scan-engine-source`. */
@@ -49,9 +41,7 @@ export function engineSourcePlugin() {
       return id === ENGINE_SOURCE_VIRTUAL_ID ? resolvedId : null;
     },
     load(id) {
-      if (id !== resolvedId) return null;
-      cached = null; // always rebuild in dev/test so engine edits are picked up
-      return virtualModuleCode();
+      return id === resolvedId ? virtualModuleCode() : null;
     },
   };
 }

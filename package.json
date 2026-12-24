@@ -1,7 +1,7 @@
 {
   "name": "layout-scan",
   "mcpName": "io.github.ytahirkose/layout-scan",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, broken position: sticky, WCAG touch targets & color contrast — with agent snapshots, MCP server, CLI URL checker, baseline gating, SARIF / GitHub annotations, and Playwright CI assertions.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -62,7 +62,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome lint --error-on-warnings",
     "test": "vitest run",
-    "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm run build && npm test",
     "test:e2e": "vitest run --config test/e2e/vitest.e2e.config.mjs",
     "lint:fix": "biome lint --write"
   },
@@ -120,8 +120,8 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@types/node": "^26.6.12",
-    "esbuild": "^0.28.2",
     "jsdom": "^31.3.0",
+    "rolldown": "^1.5.1",
     "tsdown": "^0.23.10",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

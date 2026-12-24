@@ -38,6 +38,8 @@ export interface DetailedStackingDiagnosis {
   fixedCaptor: { info: StackingContextInfo; element: Element } | null;
   /** Elements of `diagnosis.stackingChain`, innermost first. */
   chainElements?: Element[];
+  /** Top-layer ancestor (open modal dialog or popover) at which the chain ends. */
+  topLayerRoot?: Element | null;
 }
 
 /** @internal Sibling statistics of one parent node, used to build short unique selectors. */
@@ -76,9 +78,9 @@ export interface RawLayoutShiftEntry extends PerformanceEntry {
 /**
  * Self-contained CSS geometry & diagnostic engine factory.
  *
- * IMPORTANT: Keep this function 100% self-contained with ZERO references to outer module
- * variables or runtime imports so `createLayoutEngine.toString()` can be serialized directly
- * into Playwright `page.evaluate` and Chrome DevTools Protocol `Runtime.evaluate`.
+ * IMPORTANT: this module is bundled into a standalone script (`scripts/engine-source.mjs`) that runs
+ * inside the audited page through Playwright `page.evaluate` or CDP `Runtime.evaluate`. Keep it free
+ * of runtime imports from Node-only or package code; type-only imports are fine.
  */
 export function createLayoutEngine() {
   const DEFAULT_MAX_DEPTH = 200;
@@ -184,11 +186,15 @@ export function createLayoutEngine() {
     '#__next, #root, #app, [data-radix-portal], [data-overlay-container]';
 
   const CONTAIN_STACKING_RE = /\b(layout|paint|strict|content)\b/i;
+  const PAINT_CONTAINMENT_RE = /\b(paint|strict|content)\b/i;
   const WILL_CHANGE_STACKING_RE =
-    /\b(transform|opacity|filter|backdrop-filter|z-index|perspective|clip-path|mask|mix-blend-mode|isolation|translate|scale|rotate)\b/i;
+    /(?:^|[\s,])(?:-webkit-)?(transform|transform-style|opacity|filter|backdrop-filter|z-index|position|perspective|clip-path|mask|mask-image|mix-blend-mode|isolation|translate|scale|rotate|offset-path|contain)(?=[\s,]|$)/i;
+  const WILL_CHANGE_POSITION_RE = /(?:^|[\s,])position(?=[\s,]|$)/i;
   /** `will-change` values that make an element the containing block of fixed descendants. */
   const WILL_CHANGE_CAPTOR_RE =
-    /(?:^|[\s,])(?:-webkit-)?(transform|transform-style|translate|scale|rotate|perspective|filter|backdrop-filter|contain)(?=[\s,]|$)/i;
+    /(?:^|[\s,])(?:-webkit-)?(transform|transform-style|translate|scale|rotate|perspective|offset-path|filter|backdrop-filter|contain)(?=[\s,]|$)/i;
+  /** The subset that also works on non-replaced inline boxes. */
+  const WILL_CHANGE_INLINE_CAPTOR_RE = /(?:^|[\s,])(?:-webkit-)?(filter|backdrop-filter)(?=[\s,]|$)/i;
   const REACT_INTERNAL_FRAME_RE =
     /node_modules[/\\](?:react|react-dom|scheduler)|react[_-]jsx-dev-runtime|react\.development|react-dom\.development|\b(?:jsxDEV|jsxWithValidation|jsxWithValidationStatic|jsxWithValidationDynamic|createElementWithValidation|react-stack-top-frame)\b/i;
 
@@ -829,6 +835,35 @@ export function createLayoutEngine() {
   const isNonReplacedInline = (el: Element, style: CSSStyleDeclaration): boolean =>
     readStyleProperty(style, 'display') === 'inline' && !REPLACED_TAGS.has(el.tagName.toUpperCase());
 
+  /** `display: contents` generates no box: opacity, filter, z-index, contain, ... do nothing on it. */
+  const hasNoBox = (style: CSSStyleDeclaration): boolean =>
+    readStyleProperty(style, 'display') === 'contents';
+
+  /** Containment does not apply to non-replaced inline boxes, table rows and row groups. */
+  const ignoresContainment = (el: Element, style: CSSStyleDeclaration): boolean =>
+    isNonReplacedInline(el, style) || TABLE_PART_DISPLAYS.has(readStyleProperty(style, 'display'));
+
+  const hasPaintContainment = (el: Element, style: CSSStyleDeclaration): boolean =>
+    (PAINT_CONTAINMENT_RE.test(readStyleProperty(style, 'contain')) ||
+      CONTENT_VISIBILITY_CONTAINED.has(readStyleProperty(style, 'content-visibility'))) &&
+    !hasNoBox(style) &&
+    !ignoresContainment(el, style);
+
+  /** Style of the nearest ancestor that generates a box (skips `display: contents` wrappers). */
+  const getBoxParentStyle = (el: Element, ctx: ScanContext): CSSStyleDeclaration | null => {
+    for (let parent = getComposedParent(el); parent; parent = getComposedParent(parent)) {
+      const style = ctx.getStyle(parent);
+      if (!style || !hasNoBox(style)) return style ?? null;
+    }
+    return null;
+  };
+
+  const isFlexOrGrid = (style: CSSStyleDeclaration | null | undefined): boolean =>
+    Boolean(style) && FLEX_OR_GRID_DISPLAYS.has(readStyleProperty(style as CSSStyleDeclaration, 'display'));
+
+  const isFlexOrGridItem = (el: Element, ctx: ScanContext): boolean =>
+    isFlexOrGrid(getBoxParentStyle(el, ctx));
+
   const getStackingContextReason = (
     el: Element,
     style: CSSStyleDeclaration,
@@ -841,6 +876,8 @@ export function createLayoutEngine() {
         value: 'html',
       };
     }
+
+    if (hasNoBox(style)) return null;
 
     const position = readStyleProperty(style, 'position');
     const zIndex = readStyleProperty(style, 'z-index') || 'auto';
@@ -870,8 +907,7 @@ export function createLayoutEngine() {
       };
     }
 
-    const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
-    if (FLEX_OR_GRID_DISPLAYS.has(parentDisplay) && numericZIndex !== null) {
+    if (numericZIndex !== null && isFlexOrGrid(parentStyle)) {
       return {
         reason: `flex/grid child with z-index: ${zIndex}`,
         property: 'z-index',
@@ -917,8 +953,9 @@ export function createLayoutEngine() {
       };
     }
 
+    const skipContainment = ignoresContainment(el, style);
     const contain = readStyleProperty(style, 'contain');
-    if (contain && CONTAIN_STACKING_RE.test(contain)) {
+    if (!skipContainment && CONTAIN_STACKING_RE.test(contain)) {
       return {
         reason: `contain: ${contain} creates a stacking context`,
         property: 'contain',
@@ -928,7 +965,7 @@ export function createLayoutEngine() {
 
     // Paint containment (computed `contain` stays `none`).
     const contentVisibility = readStyleProperty(style, 'content-visibility');
-    if (CONTENT_VISIBILITY_CONTAINED.has(contentVisibility)) {
+    if (!skipContainment && CONTENT_VISIBILITY_CONTAINED.has(contentVisibility)) {
       return {
         reason: `content-visibility: ${contentVisibility} creates a stacking context`,
         property: 'content-visibility',
@@ -979,10 +1016,7 @@ export function createLayoutEngine() {
     const known = cache.get(el);
     if (known !== undefined) return known;
     const style = ctx.getStyle(el);
-    const parent = getComposedParent(el);
-    const trigger = style
-      ? getStackingContextReason(el, style, parent ? ctx.getStyle(parent) : null)
-      : null;
+    const trigger = style ? getStackingContextReason(el, style, getBoxParentStyle(el, ctx)) : null;
     cache.set(el, trigger);
     return trigger;
   };
@@ -995,6 +1029,7 @@ export function createLayoutEngine() {
     el: Element,
     style: CSSStyleDeclaration,
   ): { property: string; value: string; reason: string } | null => {
+    if (hasNoBox(style)) return null;
     const skipTransforms = isNonReplacedInline(el, style);
     for (const rule of NON_NONE_STACKING_PROPS) {
       if (!FIXED_CAPTOR_PROPS.has(rule.displayProp)) continue;
@@ -1006,12 +1041,13 @@ export function createLayoutEngine() {
         }
       }
     }
+    const skipContainment = ignoresContainment(el, style);
     const contain = readStyleProperty(style, 'contain');
-    if (contain && CONTAIN_STACKING_RE.test(contain)) {
+    if (!skipContainment && CONTAIN_STACKING_RE.test(contain)) {
       return { property: 'contain', value: contain, reason: `contain: ${contain} creates a stacking context` };
     }
     const contentVisibility = readStyleProperty(style, 'content-visibility');
-    if (CONTENT_VISIBILITY_CONTAINED.has(contentVisibility)) {
+    if (!skipContainment && CONTENT_VISIBILITY_CONTAINED.has(contentVisibility)) {
       return {
         property: 'content-visibility',
         value: contentVisibility,
@@ -1026,7 +1062,7 @@ export function createLayoutEngine() {
       };
     }
     const willChange = readStyleProperty(style, 'will-change');
-    if (willChange && WILL_CHANGE_CAPTOR_RE.test(willChange)) {
+    if ((skipTransforms ? WILL_CHANGE_INLINE_CAPTOR_RE : WILL_CHANGE_CAPTOR_RE).test(willChange)) {
       return {
         property: 'will-change',
         value: willChange,
@@ -1101,14 +1137,19 @@ export function createLayoutEngine() {
     const stackingChain: StackingContextInfo[] = [];
     const chainElements: Element[] = [];
     let fixedCaptor: { info: StackingContextInfo; element: Element } | null = null;
+    let topLayerRoot: Element | null = null;
     let cursor: Element | null = getComposedParent(el);
 
     while (cursor && cursor !== document.documentElement) {
       const ancStyle = scanCtx.getStyle(cursor);
       if (ancStyle) {
+        if (isTopLayerElement(cursor)) topLayerRoot = cursor;
         const trigger = getCachedStackingReason(cursor, scanCtx);
         if (trigger) {
-          if (!isExemptRootIsolation(cursor, trigger)) {
+          // An open dialog or popover is painted above everything outside it, so it traps nothing;
+          // it only matters when its own transform/filter captures a fixed child.
+          const isTrap = !topLayerRoot || (!fixedCaptor && getFixedCaptor(cursor, ancStyle) !== null);
+          if (isTrap && !isExemptRootIsolation(cursor, trigger)) {
             const ancZ = readStyleProperty(ancStyle, 'z-index') || 'auto';
             const ancReactSource = scanCtx.getReact(cursor);
             const info: StackingContextInfo = {
@@ -1132,6 +1173,7 @@ export function createLayoutEngine() {
           }
         }
       }
+      if (topLayerRoot) break;
       cursor = getComposedParent(cursor);
     }
 
@@ -1171,6 +1213,7 @@ export function createLayoutEngine() {
       trappedByElement,
       fixedCaptor,
       chainElements,
+      topLayerRoot,
     };
   };
 
@@ -1193,10 +1236,7 @@ export function createLayoutEngine() {
     if (numeric === null) return 0;
     const position = readStyleProperty(style, 'position');
     if (position && position !== 'static') return numeric;
-    const parent = getComposedParent(el);
-    const parentStyle = parent ? ctx.getStyle(parent) : null;
-    const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
-    return FLEX_OR_GRID_DISPLAYS.has(parentDisplay) ? numeric : 0;
+    return isFlexOrGridItem(el, ctx) ? numeric : 0;
   };
 
   /** An element painted on its own z-index layer inside one stacking context. */
@@ -1243,9 +1283,13 @@ export function createLayoutEngine() {
       if (isIgnoredElement(el)) continue;
       const style = ctx.getStyle(el);
       if (!style || readStyleProperty(style, 'display') === 'none') continue;
+      // Invisible with everything in it: a closed overlay kept at `opacity: 0` covers nothing.
+      if (readOpacity(style) <= 0 && !hasNoBox(style)) continue;
       const trigger = getCachedStackingReason(el, ctx);
       const position = readStyleProperty(style, 'position');
-      const isPositioned = position !== '' && position !== 'static';
+      const isPositioned = position !== '' && position !== 'static' && !hasNoBox(style);
+      // Above the page with or without a trap.
+      if (isPositioned && isTopLayerElement(el)) continue;
       if ((trigger || isPositioned) && isVisibleElement(el, style, ctx)) {
         participants.push({
           el,
@@ -1304,17 +1348,14 @@ export function createLayoutEngine() {
     ctx: ScanContext,
     includeRefs: boolean,
   ): StackingIssue | null => {
-    if (isTopLayerElement(el)) return null;
+    if (hasNoBox(style) || isTopLayerElement(el)) return null;
 
     const position = readStyleProperty(style, 'position');
     const isFixed = position === 'fixed';
     const zIndexRaw = readStyleProperty(style, 'z-index') || 'auto';
     const numericZIndex = parseNumericZIndex(zIndexRaw);
-    const composedParent = getComposedParent(el);
-    const parentStyle = composedParent ? ctx.getStyle(composedParent) : null;
-    const parentDisplay = parentStyle ? readStyleProperty(parentStyle, 'display') : '';
     const participatesInStacking =
-      (position !== '' && position !== 'static') || FLEX_OR_GRID_DISPLAYS.has(parentDisplay);
+      (position !== '' && position !== 'static') || isFlexOrGridItem(el, ctx);
 
     const meetsZThreshold =
       participatesInStacking && numericZIndex !== null && numericZIndex >= minZIndexThreshold;
@@ -1322,7 +1363,7 @@ export function createLayoutEngine() {
     if (!isFixed && !meetsZThreshold) return null;
 
     const detailed = diagnoseStackingContextDetailed(el, ctx);
-    const { diagnosis, trappedByElement, fixedCaptor, chainElements = [] } = detailed;
+    const { diagnosis, trappedByElement, fixedCaptor, chainElements = [], topLayerRoot = null } = detailed;
 
     // Always report position: fixed captured by transform/filter/backdrop-filter/perspective/contain/will-change.
     if (isFixed && fixedCaptor) {
@@ -1377,11 +1418,11 @@ export function createLayoutEngine() {
     for (let i = 0; i < chain.length && !competitor; i++) {
       const info = chain[i];
       const contextEl = chainElements[i];
-      if (!info || !contextEl || !isUnexpectedTrap(info)) continue;
+      if (!info || !contextEl || contextEl === topLayerRoot || !isUnexpectedTrap(info)) continue;
       competitor = findStackingCompetitor(
         el,
         contextEl,
-        chainElements[i + 1] ?? null,
+        chainElements[i + 1] ?? topLayerRoot,
         // Outer contexts: a competitor with a higher z-index than this element would cover it
         // without any trap too (a modal above a badge), so it is no evidence of one.
         i === 0 ? Number.POSITIVE_INFINITY : numericZIndex,
@@ -1391,8 +1432,8 @@ export function createLayoutEngine() {
     }
 
     const trap = chain[trapIndex];
-    if (!trap || !isUnexpectedTrap(trap)) return null;
     const trapElement = chainElements[trapIndex] ?? null;
+    if (!trap || trapElement === topLayerRoot || !isUnexpectedTrap(trap)) return null;
     const rootCause = trapIndex === 0 ? diagnosis.rootCause : describeTrap(diagnosis.elementSelector, zIndexRaw, trap);
     const suggestedFix = trapIndex === 0 ? diagnosis.suggestedFix : buildStackingFix(trap, zIndexRaw, false);
     const isLatent = competitor === null;
@@ -1599,6 +1640,10 @@ export function createLayoutEngine() {
       const stickyRect = ctx.getRect(el);
       const parentRect = ctx.getRect(parent);
       const parentStyle = ctx.getStyle(parent);
+      // A parent that scrolls itself has its whole scrollable area as room.
+      const parentOverflow = parentStyle ? readOverflowValues(parentStyle) : null;
+      const scrollRoomY = OVERFLOW_SCROLL_VALUES.has(parentOverflow?.overflowY ?? '') ? parent.scrollHeight : 0;
+      const scrollRoomX = OVERFLOW_SCROLL_VALUES.has(parentOverflow?.overflowX ?? '') ? parent.scrollWidth : 0;
 
       if (stickyRect && parentRect) {
         const hasMeasuredVert = parentRect.height > 0 || stickyRect.height > 0;
@@ -1606,7 +1651,7 @@ export function createLayoutEngine() {
           ? parseExplicitPx(readStyleProperty(parentStyle, 'height'))
           : null;
         const explicitStickyHeight = parseExplicitPx(readStyleProperty(style, 'height'));
-        const parentHeight = hasMeasuredVert ? parentRect.height : (explicitParentHeight ?? 0);
+        const parentHeight = hasMeasuredVert ? Math.max(parentRect.height, scrollRoomY) : (explicitParentHeight ?? 0);
         const stickyHeight = hasMeasuredVert ? stickyRect.height : (explicitStickyHeight ?? 0);
         const canCheckVert =
           hasMeasuredVert || (explicitParentHeight !== null && explicitStickyHeight !== null);
@@ -1617,7 +1662,7 @@ export function createLayoutEngine() {
           ? parseExplicitPx(readStyleProperty(parentStyle, 'width'))
           : null;
         const explicitStickyWidth = parseExplicitPx(readStyleProperty(style, 'width'));
-        const parentWidth = hasMeasuredHoriz ? parentRect.width : (explicitParentWidth ?? 0);
+        const parentWidth = hasMeasuredHoriz ? Math.max(parentRect.width, scrollRoomX) : (explicitParentWidth ?? 0);
         const stickyWidth = hasMeasuredHoriz ? stickyRect.width : (explicitStickyWidth ?? 0);
         const canCheckHoriz =
           hasMeasuredHoriz || (explicitParentWidth !== null && explicitStickyWidth !== null);
@@ -1679,21 +1724,23 @@ export function createLayoutEngine() {
       const ancPos = readStyleProperty(style, 'position');
       if (pending) {
         const isContainingBlock =
-          (pending === 'absolute' && ancPos !== '' && ancPos !== 'static') ||
+          (pending === 'absolute' &&
+            ((ancPos !== '' && ancPos !== 'static') ||
+              WILL_CHANGE_POSITION_RE.test(readStyleProperty(style, 'will-change')))) ||
           getFixedCaptor(ancestor, style) !== null;
         if (isContainingBlock) pending = '';
-        // `overflow: hidden` on <body> applies to the viewport, which clips absolute boxes too.
-        else if (
-          pending === 'absolute' &&
-          ancestor === document.body &&
-          ROOT_CLIP_VALUES.has(overflowX) &&
-          isBodyOverflowPropagated(ctx)
-        ) {
-          return true;
-        }
+      }
+      // `overflow: hidden` on <body> applies to the viewport, however wide <body> itself is.
+      if (
+        pending !== 'fixed' &&
+        ancestor === document.body &&
+        ROOT_CLIP_VALUES.has(overflowX) &&
+        isBodyOverflowPropagated(ctx)
+      ) {
+        return true;
       }
       if (!pending) {
-        if (HORIZONTAL_CLIP_VALUES.has(overflowX)) {
+        if (HORIZONTAL_CLIP_VALUES.has(overflowX) || hasPaintContainment(ancestor, style)) {
           const ancRect = ctx.getRect(ancestor);
           if (ancRect) {
             const offset = ancPos === 'fixed' ? 0 : window.scrollX || 0;
@@ -1710,17 +1757,18 @@ export function createLayoutEngine() {
   };
 
   /**
-   * A closed drawer parked past the right edge (`position: fixed; transform: translateX(100%)`) and
+   * A closed drawer parked past either edge (`position: fixed; transform: translateX(100%)`) and
    * everything in it: fixed boxes never make the page scroll, so nothing is visible or broken.
    */
   const isParkedFixed = (el: Element, viewportWidth: number, ctx: ScanContext): boolean => {
     const rect = ctx.getRect(el);
-    if (!rect || rect.left < viewportWidth) return false;
+    if (!rect || (rect.left < viewportWidth && rect.right > 0)) return false;
     let insideFixed = false;
     for (let node: Element | null = el; node; node = getComposedParent(node)) {
       const style = ctx.getStyle(node);
       if (!style) continue;
-      if (insideFixed && getFixedCaptor(node, style)) return false;
+      // Captured: it moves with this ancestor, which may be a fixed drawer itself.
+      if (insideFixed && getFixedCaptor(node, style)) insideFixed = false;
       if (readStyleProperty(style, 'position') === 'fixed') insideFixed = true;
     }
     return insideFixed;
@@ -1835,7 +1883,8 @@ export function createLayoutEngine() {
     let right = docLeft + rect.width;
     const htmlEl = el as HTMLElement;
     const overflowX = style ? readOverflowValues(style).overflowX : 'visible';
-    if ((!overflowX || overflowX === 'visible') && typeof htmlEl.scrollWidth === 'number') {
+    const clips = (overflowX && overflowX !== 'visible') || (style && hasPaintContainment(el, style));
+    if (!clips && typeof htmlEl.scrollWidth === 'number') {
       const clientLeft = typeof htmlEl.clientLeft === 'number' ? htmlEl.clientLeft : 0;
       right = Math.max(right, docLeft + clientLeft + htmlEl.scrollWidth);
     }
@@ -1871,7 +1920,7 @@ export function createLayoutEngine() {
   ): void => {
     if (viewportWidth <= 0) return;
     const { overflowX } = readOverflowValues(style);
-    if (overflowX && overflowX !== 'visible') return;
+    if ((overflowX && overflowX !== 'visible') || hasPaintContainment(el, style)) return;
     const htmlEl = el as HTMLElement;
     const scrollWidth = typeof htmlEl.scrollWidth === 'number' ? htmlEl.scrollWidth : 0;
     const clientWidth = typeof htmlEl.clientWidth === 'number' ? htmlEl.clientWidth : 0;
@@ -2355,10 +2404,20 @@ export function createLayoutEngine() {
     ctx: ScanContext,
   ): DOMRect => {
     const parts: Element[] = [];
-    if (readStyleProperty(style, 'display') === 'inline') parts.push(...Array.from(el.children));
+    const addClickableChildren = (parent: Element): void => {
+      for (const child of Array.from(parent.children)) {
+        const childStyle = ctx.getStyle(child);
+        if (!childStyle || !isVisibleElement(child, childStyle, ctx)) continue;
+        if (readStyleProperty(childStyle, 'pointer-events') === 'none') continue;
+        parts.push(child);
+        if (hasNoBox(childStyle) || isNonReplacedInline(child, childStyle)) addClickableChildren(child);
+      }
+    };
+    if (readStyleProperty(style, 'display') === 'inline') addClickableChildren(el);
     if (el.tagName.toUpperCase() === 'INPUT') {
+      // A click on a label only reaches its one labeled control.
       const label = el.closest('label');
-      if (label) parts.push(label);
+      if (label?.control === el) parts.push(label);
     }
     let { left, top, right, bottom } = rect;
     for (const part of parts) {
@@ -2897,6 +2956,15 @@ export function createLayoutEngine() {
     return result;
   };
 
+  /** Without a background on `<html>`, the background of `<body>` is painted on the page canvas. */
+  const isBodyBackgroundPropagated = (ctx: ScanContext): boolean => {
+    const rootStyle = ctx.getStyle(document.documentElement);
+    if (!rootStyle) return false;
+    const image = readStyleProperty(rootStyle, 'background-image');
+    const color = parseCssColor(readStyleProperty(rootStyle, 'background-color') || 'transparent');
+    return (!image || image === 'none') && color?.a === 0;
+  };
+
   const inspectContrastForElement = (
     el: Element,
     style: CSSStyleDeclaration,
@@ -2927,20 +2995,34 @@ export function createLayoutEngine() {
     const levels: Array<{ color: RgbaColor; opacity: number }> = [];
     let effectiveOpacity = 1;
     let backdropAlpha = 0;
+    let inTopLayer = false;
+    let canvasBackground: RgbaColor | null = null;
     for (let cursor: Element | null = el; cursor; cursor = getComposedParent(cursor)) {
       const ancStyle = ctx.getStyle(cursor);
       if (!ancStyle) continue;
-      const opacity = readOpacity(ancStyle);
+      // Ancestors of an open modal dialog or popover do not fade it.
+      const opacity = inTopLayer || hasNoBox(ancStyle) ? 1 : readOpacity(ancStyle);
       if (opacity <= 0) return null;
       const rawBackground = readStyleProperty(ancStyle, 'background-color');
       const parsedBackground = parseCssColor(rawBackground);
-      const color = parsedBackground ?? TRANSPARENT;
+      let color = hasNoBox(ancStyle) ? TRANSPARENT : (parsedBackground ?? TRANSPARENT);
       if (backdropAlpha < 1) {
         // An unknown color space, or a gradient/image that is not backed by an opaque color: the
         // pixels behind the text cannot be derived from CSS colors.
         if (rawBackground && !parsedBackground) return null;
         const bgImage = readStyleProperty(ancStyle, 'background-image');
         if (bgImage && bgImage !== 'none' && color.a < 1) return null;
+      }
+      if (cursor === document.body && isBodyBackgroundPropagated(ctx)) {
+        // Painted on the page canvas, so the opacity of <body> does not fade it.
+        canvasBackground = color;
+        color = TRANSPARENT;
+      } else if (canvasBackground && cursor === document.documentElement) {
+        color = canvasBackground;
+      }
+      const cursorPosition = readStyleProperty(ancStyle, 'position');
+      if (cursorPosition === 'fixed' || cursorPosition === 'absolute') {
+        inTopLayer ||= isTopLayerElement(cursor);
       }
       backdropAlpha = (backdropAlpha + color.a * (1 - backdropAlpha)) * opacity;
       effectiveOpacity *= opacity;

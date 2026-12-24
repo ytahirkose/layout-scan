@@ -29,7 +29,8 @@ const KEPT_INVISIBLE_RUN_RE = /[\u200C\u200D\uFE0E\uFE0F]{2,}/g;
 // The GitHub Actions runner also executes the legacy `##[command]data` syntax, and it looks for it
 // anywhere in a line (not only at the start, as for `::command::`). Applied last, so removed
 // invisible characters cannot reassemble the token.
-const LEGACY_WORKFLOW_COMMAND_RE = /##\[/g;
+// Azure Pipelines does the same with `##vso[command]`.
+const LEGACY_WORKFLOW_COMMAND_RE = /##(?=(?:vso)?\[)/gi;
 
 // Half of a surrogate pair makes `encodeURIComponent` throw (`toWellFormed` needs Node 20).
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -43,7 +44,7 @@ function collapseKeptInvisibles(run: string): string {
 function cleanPageText(value: string, keepLineBreaks: boolean): string {
   return removeUnsafe(value, keepLineBreaks)
     .replace(KEPT_INVISIBLE_RUN_RE, collapseKeptInvisibles)
-    .replace(LEGACY_WORKFLOW_COMMAND_RE, '## [')
+    .replace(LEGACY_WORKFLOW_COMMAND_RE, '## ')
     .replace(LONE_SURROGATE_RE, '\uFFFD');
 }
 
@@ -170,11 +171,13 @@ export function redactUrlCredentials(url: string): string {
     parsed.password = '';
     return parsed.href;
   } catch {
-    return redactCredentialsInText(url);
+    // Not a URL (e.g. a raw `/` in the password): drop everything up to the last `@`.
+    return url.replace(/:\/\/.*@/s, '://');
   }
 }
 
-/** Removes `user:password@` from every URL quoted in a free-form (error) message. */
+/** Removes `user:password@` from every (valid, normalized) URL quoted in an error message. */
 export function redactCredentialsInText(text: string): string {
-  return text.replace(/(:\/\/)[^\s/?#\\"'`<>]{1,2048}@/g, '$1');
+  // `'` is legal in a normalized password; quotes, spaces and slashes are always encoded there.
+  return text.replace(/(:\/\/)[^\s/?#\\"`<>]{1,2048}@/g, '$1');
 }

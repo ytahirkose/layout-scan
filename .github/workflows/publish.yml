@@ -100,8 +100,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test
+      # Build first: some unit tests run the built CLI and are skipped without it.
       - run: npm run build
+      - run: npm test
       - run: npm run test:e2e
         env:
           LAYOUT_SCAN_E2E: '1'

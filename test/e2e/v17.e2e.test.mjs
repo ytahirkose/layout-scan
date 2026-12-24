@@ -1,6 +1,7 @@
 // 1.7.0 engine fixes that need real browser geometry and computed styles.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,7 +23,7 @@ if (process.env.LAYOUT_SCAN_E2E === '1' && !runnable) {
 
 function audit(file) {
   return new Promise((resolve, reject) => {
-    const url = pathToFileURL(file).href;
+    const url = file.startsWith('http') ? file : pathToFileURL(file).href;
     const child = spawn(process.execPath, [cli, 'check', url, '--viewport', '1280x800', '--check-a11y', '--json']);
     let stdout = '';
     let stderr = '';
@@ -81,6 +82,44 @@ describe.skipIf(!runnable).concurrent('1.7.0 in a real browser', () => {
     expect(contrast['#faded'].suggestedColor).toBe('#1b1b1b');
     expect(contrast['#hopeless'].suggestedFix).toContain('Raise the opacity');
   });
+
+  it('1.7.1: does not report top-layer content, boxes without containment or contained overflow', async () => {
+    for (const name of ['v171-healthy.html', 'v171-fade-in.html']) {
+      const { code, report } = await audit(fixture(name));
+      expect({ name, code, total: report.totalIssues, stacking: report.stacking, overflow: report.overflow }).toEqual({
+        name,
+        code: 0,
+        total: 0,
+        stacking: [],
+        overflow: [],
+      });
+    }
+  });
+
+  it('1.7.1: sees traps behind display: contents, ignores invisible overlays, measures real hit areas', async () => {
+    const { report } = await audit(fixture('v171-broken.html'));
+    const stacking = Object.fromEntries(report.stacking.map((i) => [i.selector, i]));
+    expect(stacking['#popover']).toMatchObject({ severity: 'medium', competitorSelector: '#cover' });
+    expect(stacking['#popover'].stackingChain[0]).toMatchObject({ selector: '#item', zIndex: '1', numericZIndex: 1 });
+    expect(stacking['#latent'].severity).toBe('low');
+    expect(report.touchTargets.map((i) => i.selector).sort()).toEqual(['#link', '#second']);
+  });
+
+  it('1.7.1: fails a page whose load event never fires', async () => {
+    const server = http.createServer((req, res) => {
+      if (req.url === '/never.js') return;
+      res.setHeader('content-type', 'text/html');
+      res.end('<!doctype html><script src="/never.js"></script><div style="width:3000px">x</div>');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address();
+      await expect(audit(`http://127.0.0.1:${port}/`)).rejects.toThrow(/exit 2: .*did not finish loading/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 60_000);
 
   it('audits thousands of nested stacking contexts in linear time', async () => {
     const row =

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-24
+
+Findings marked **new** can appear on pages that pass today.
+
+### Security
+- URL passwords could still reach three error messages: with an apostrophe in the password, in a URL that cannot be parsed, and as an unexpected extra CLI argument.
+- `file:////server/share` is refused like `file://server/share`.
+- Azure Pipelines `##vso[...]` commands from a page are broken up like `##[...]`.
+- Every field of a report returned by the page is checked against its type; a report that does not match is rejected.
+
+### Fixed
+- **A page that never finished loading passed** with "0 issues" when Playwright was not installed. The audit now fails with exit code 2 after 30 s (**new**).
+- **1.7.0 regression:** `stackingChain[].zIndex` was `0` in JSON output instead of the CSS value (`"auto"`, `"10"`).
+- **Open dialogs and popovers** are in the top layer: ancestors no longer count as trapping, capturing or fading their content.
+- **Invisible overlays** (`opacity: 0`) no longer count as covering an element.
+- `contain`, `content-visibility` and `will-change: transform` are ignored on inline elements, and containment on table rows, where they do nothing. The same goes for every property on `display: contents`; traps behind such a wrapper are found (**new**).
+- Content clipped by `contain: paint` or `content-visibility` is no longer reported as overflow, nor is content of a wide `<body>` with `overflow-x: hidden`, or a drawer parked past the left edge of a right-to-left page.
+- A sticky element that fills a parent which scrolls itself is no longer reported as "no scroll room".
+- Touch targets: only the control that a label activates gets the label's area (**new**), hidden or click-through children of a link do not count (**new**), and images nested deeper in a link do.
+- Contrast: the opacity of `<body>` does not fade a `<body>` background that covers the page canvas.
+- `will-change: contain`, `offset-path` and `position` are recognized (**new**).
+
+### Changed
+- The browser engine is bundled with Rolldown, so esbuild is no longer a development dependency. CI builds before the unit tests, which skipped the tests of the built CLI until now.
+
 ## [1.7.0] - 2026-12-24
 
 Pages that pass today can get new findings (marked **new**), and some findings disappear. With `--baseline`, review the difference before updating it.

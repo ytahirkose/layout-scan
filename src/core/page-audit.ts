@@ -87,57 +87,127 @@ export function toPageAuditInput(options: PlaywrightAuditOptions = {}): PageAudi
   };
 }
 
-const REPORT_LISTS = ['overflow', 'sticky', 'stacking', 'cls', 'touchTargets', 'contrast'] as const;
+/** Expected type of a field; a trailing `?` marks an optional one. */
+type FieldType = 'string' | 'number' | 'string?' | 'number?' | 'boolean?';
+type Shape = { [key: string]: FieldType | Shape | [Shape] };
 
-/** Issue fields that formatters print as numbers (outside code spans, or with `toFixed`). */
-const NUMERIC_ISSUE_FIELDS: ReadonlySet<string> = new Set([
-  'overflowPx', 'viewportWidth', 'left', 'right', 'x', 'y', 'width', 'height', 'dx', 'dy',
-  'value', 'startTime', 'minRequired', 'nearestNeighborGapPx', 'contrastRatio', 'requiredRatio',
-  'fontSizePx', 'zIndex',
-]);
+const TEXT = { message: 'string', suggestedFix: 'string' } as const;
+const RECT = { x: 'number', y: 'number', width: 'number', height: 'number' } as const;
 
-function coerceIssueNumbers(value: unknown): void {
-  if (!value || typeof value !== 'object') return;
-  for (const [key, child] of Object.entries(value)) {
-    if (child && typeof child === 'object') coerceIssueNumbers(child);
-    else if (NUMERIC_ISSUE_FIELDS.has(key) && typeof child !== 'number') {
-      (value as Record<string, unknown>)[key] = 0;
+/** Every field that a formatter, the diff or the overlay reads. Keep in sync with `src/types.ts`. */
+const ISSUE_SHAPES = {
+  overflow: {
+    ...TEXT,
+    selector: 'string',
+    kind: 'string?',
+    direction: 'string',
+    overflowPx: 'number',
+    viewportWidth: 'number',
+    rect: { left: 'number', right: 'number', width: 'number' },
+  },
+  sticky: {
+    ...TEXT,
+    selector: 'string',
+    reason: 'string',
+    blockingSelector: 'string?',
+    overflowProperty: 'string?',
+    overflowValue: 'string?',
+  },
+  stacking: {
+    ...TEXT,
+    selector: 'string',
+    severity: 'string?',
+    zIndex: 'number',
+    trappedBySelector: 'string',
+    trappedByReason: 'string',
+    trappedByProperty: 'string',
+    trappedByValue: 'string',
+    trappedByZIndex: 'string',
+    competitorSelector: 'string?',
+    // here `zIndex` is the computed CSS value, e.g. 'auto'
+    stackingChain: [{ selector: 'string', zIndex: 'string', reason: 'string', property: 'string', value: 'string' }],
+  },
+  cls: {
+    ...TEXT,
+    value: 'number',
+    startTime: 'number',
+    sources: [{ selector: 'string', dx: 'number', dy: 'number', previousRect: RECT, currentRect: RECT }],
+  },
+  touchTargets: {
+    ...TEXT,
+    selector: 'string',
+    severity: 'string',
+    width: 'number',
+    height: 'number',
+    minRequired: 'number',
+    crowded: 'boolean?',
+    spacingException: 'boolean?',
+    nearestNeighborSelector: 'string?',
+    nearestNeighborGapPx: 'number?',
+  },
+  contrast: {
+    ...TEXT,
+    selector: 'string',
+    foregroundColor: 'string',
+    backgroundColor: 'string',
+    suggestedColor: 'string',
+    contrastRatio: 'number',
+    requiredRatio: 'number',
+    fontSizePx: 'number',
+    isLargeText: 'boolean?',
+    textSample: 'string?',
+  },
+} satisfies Record<string, Shape>;
+
+/** Lists that `LayoutReport` declares optional (reports of 1.3 and custom `PageLike` objects). */
+const OPTIONAL_LISTS = ['touchTargets', 'contrast'];
+
+const REPORT_SHAPE: Shape = {
+  url: 'string',
+  timestamp: 'number',
+  viewport: { width: 'number', height: 'number' },
+  clsTotal: 'number',
+  totalIssues: 'number',
+  omittedContentOverflows: 'number?',
+  ...Object.fromEntries(Object.entries(ISSUE_SHAPES).map(([name, shape]) => [name, [shape]])),
+};
+
+function matchesShape(value: unknown, shape: FieldType | Shape | [Shape]): boolean {
+  if (typeof shape === 'string') {
+    if (shape.endsWith('?')) {
+      if (value === undefined) return true;
+      return matchesShape(value, shape.slice(0, -1) as FieldType);
     }
+    return shape === 'number' ? Number.isFinite(value) : typeof value === shape;
   }
+  if (Array.isArray(shape)) {
+    return Array.isArray(value) && value.every((item) => matchesShape(item, shape[0]));
+  }
+  if (!value || typeof value !== 'object') return false;
+  return Object.entries(shape).every(([key, type]) =>
+    matchesShape((value as Record<string, unknown>)[key], type),
+  );
 }
-
-const isFiniteNumber = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value);
 
 /**
  * Turns the raw value returned by the in-page audit into a trusted `LayoutReport`: strings are
- * sanitized and capped, and the shape is checked. The page runs the audit in its own JavaScript
- * world (it can redefine `clientWidth` to return a string of Markdown, for example), so a field
- * typed as a number is only trusted after this check. Used by the Playwright and the CDP path.
+ * sanitized and capped, unknown top-level keys are dropped and every field is checked against its
+ * type. The page runs the audit in its own JavaScript world (it can redefine `clientWidth` to
+ * return a string of Markdown, for example), so nothing is trusted before this check. Used by the
+ * Playwright and the CDP path.
  */
 export function toTrustedReport(raw: unknown): LayoutReport {
-  const report = sanitizePageValue(raw) as LayoutReport | null | undefined;
-  const valid =
-    !!report &&
-    typeof report === 'object' &&
-    typeof report.url === 'string' &&
-    !!report.viewport &&
-    isFiniteNumber(report.viewport.width) &&
-    isFiniteNumber(report.viewport.height) &&
-    isFiniteNumber(report.clsTotal) &&
-    isFiniteNumber(report.totalIssues) &&
-    isFiniteNumber(report.timestamp) &&
-    (report.omittedContentOverflows === undefined || isFiniteNumber(report.omittedContentOverflows)) &&
-    REPORT_LISTS.every((name) => {
-      const list: unknown = report[name];
-      if (list === undefined) return name === 'touchTargets' || name === 'contrast';
-      return Array.isArray(list) && list.every((item) => !!item && typeof item === 'object');
-    });
-  if (!valid) {
+  const report = sanitizePageValue(raw);
+  const withLists =
+    report && typeof report === 'object'
+      ? { ...Object.fromEntries(OPTIONAL_LISTS.map((name) => [name, []])), ...report }
+      : report;
+  if (!matchesShape(withLists, REPORT_SHAPE)) {
     throw new Error('[layout-scan] Browser evaluation returned an invalid layout report.');
   }
-  for (const name of REPORT_LISTS) for (const issue of report[name] ?? []) coerceIssueNumbers(issue);
-  return report;
+  return Object.fromEntries(
+    Object.entries(report as object).filter(([key]) => Object.hasOwn(REPORT_SHAPE, key)),
+  ) as unknown as LayoutReport;
 }
 
 /**
