@@ -18,7 +18,25 @@ const PAGE_TEXT_RE =
   // eslint-disable-next-line no-misleading-character-class -- lone ZWNJ/ZWJ/selectors are matched on purpose
   /(\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})|(\p{Ideographic})([\u{E0100}-\u{E01EF}]+)|([\p{Cc}\u2028\u2029]+)|(?:(?![\u200C\u200D\uFE0E\uFE0F])[\p{Cf}\p{Default_Ignorable_Code_Point}])+/gu;
 
+// Runs of the kept invisibles (ZWNJ/ZWJ, U+FE0E/U+FE0F). Real text needs at most one
+// presentation selector followed by one joiner between two visible characters (`🏳️‍🌈` is
+// U+1F3F3 U+FE0F U+200D U+1F308; Persian and Indic text use a single ZWNJ/ZWJ), so longer runs —
+// which could encode hidden bits — collapse to that. Applied after the removal pass, so removed
+// characters cannot split a run.
+// eslint-disable-next-line no-misleading-character-class -- lone joiners/selectors are matched on purpose
+const KEPT_INVISIBLE_RUN_RE = /[\u200C\u200D\uFE0E\uFE0F]{2,}/g;
+
+function collapseKeptInvisibles(run: string): string {
+  const selector = run[0] === '\uFE0E' || run[0] === '\uFE0F' ? (run[0] as string) : '';
+  const joiner = /[\u200C\u200D]/.exec(run.slice(selector.length))?.[0] ?? '';
+  return selector + joiner;
+}
+
 function cleanPageText(value: string, keepLineBreaks: boolean): string {
+  return removeUnsafe(value, keepLineBreaks).replace(KEPT_INVISIBLE_RUN_RE, collapseKeptInvisibles);
+}
+
+function removeUnsafe(value: string, keepLineBreaks: boolean): string {
   return value.replace(
     PAGE_TEXT_RE,
     (match: string, flag?: string, ideograph?: string, selectors?: string, controls?: string): string => {
