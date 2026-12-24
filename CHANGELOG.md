@@ -7,15 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.6.2] - 2026-12-23
+## [1.6.2] - 2026-12-24
 
 ### Fixed
-- **Interrupted audits no longer leave Chrome running.** On the zero-dependency Chrome/Edge fallback, `SIGINT`, `SIGTERM` or `SIGHUP` sent to `layout-scan check` or `layout-scan mcp` during an audit (Ctrl+C, a CI step timeout, an MCP client stopping the server) used to kill Node only. The headless browser kept running as an orphan with its unauthenticated DevTools port open, and its temporary profile stayed on disk. The browser is now stopped and the profile removed first; then the signal's default behaviour (terminate) applies. The handlers exist only while a browser runs, and a host process that handles the signal itself is not terminated by layout-scan.
-- **The Playwright path no longer hangs on a page that blocks its main thread.** Playwright's `page.evaluate` has no timeout, so a page with an endless loop after `load` hung `layout-scan check` and every later MCP tool call. The audit now fails after `waitForClsMs` + 60 s, the same limit as the Chrome/Edge fallback.
+- **Interrupted audits no longer leave Chrome running.** On the zero-dependency Chrome/Edge fallback, `SIGINT`, `SIGTERM` or `SIGHUP` sent to `layout-scan check` or `layout-scan mcp` during an audit (Ctrl+C, a CI step timeout, an MCP client stopping the server) used to kill Node only. The headless browser kept running as an orphan with its unauthenticated DevTools port open, and its temporary profile stayed on disk. The browser is now stopped and the profile removed first; then the signal's default behaviour (terminate) applies. The handlers exist only while a browser runs. The same now applies to the Playwright path: Playwright's own signal handlers are turned off, so layout-scan stops the browser and the process terminates (before, `SIGTERM`/`SIGHUP` closed the browser but left `layout-scan mcp` running).
+- **The Playwright path no longer hangs on a page that blocks its main thread.** Playwright's `page.evaluate` and `page.screenshot` have no timeout, so a page with an endless loop after `load`, or one that loops only when the screenshot overlay is added (`check --screenshot`, MCP `screenshot: true`), hung `layout-scan check` and every later MCP tool call. The audit now fails after `waitForClsMs` + 60 s (the same limit as the Chrome/Edge fallback); opening the page, installing the allowlist and the screenshot are limited to 30 s each, closing the page and the browser to 10 s each.
+- `layout-scan mcp` exits quietly when its client goes away and stdout breaks (`EPIPE`), after stopping any running browser, instead of crashing with a stack trace.
+- Temporary browser profiles are removed with retries (files still locked, e.g. on Windows).
 
 ### Security
+- **An audited page can no longer download files.** On the Chrome/Edge fallback a page could save a file into the user's real Downloads folder (for example an `<a download>` clicked on load), from `check` or MCP `audit_url`, even with `--allowed-hosts` when the allowed host itself is hostile. Downloads are now denied for the whole browser context (popups included) before the first navigation; the Playwright path sets `acceptDownloads: false`.
+- **Opt-in Chrome sandbox on Linux: `LAYOUT_SCAN_SANDBOX=1`.** By default the fallback still launches Chrome with `--no-sandbox` on Linux (unchanged). With the variable set, `--no-sandbox` is dropped (Playwright gets `chromiumSandbox: true`), and if Chrome cannot start its sandbox the audit fails with an error naming the variable; there is no silent unsandboxed retry. Recommended when auditing untrusted pages. Covered by unit tests of the launch arguments; not yet run on a real Linux host.
+- Runs of ZWNJ/ZWJ/U+FE0E/U+FE0F in page text collapse to at most one presentation selector plus one joiner, which keeps emoji sequences and Persian/Indic text intact but removes long invisible runs that could encode hidden bits.
 - Page-text sanitizer: only the three RGI subdivision flags (England, Scotland, Wales) keep their tag characters. 1.6.1 kept any `U+1F3F4` + tag letters + `U+E007F` sequence, so a page could still hide lowercase ASCII text from a human reviewer as a row of black flags.
-- SECURITY.md: documents the Linux `--no-sandbox` launch of the fallback browser, the audit time limits, and that 1.6.1 was also published without provenance.
+- SECURITY.md: documents the Linux `--no-sandbox` default and the `LAYOUT_SCAN_SANDBOX=1` opt-in, downloads, the audit time limits, and that 1.6.1 was also published without provenance; the claim about hidden text is narrowed to what the sanitizer guarantees.
 
 ### Changed
 - CI: `actions/upload-artifact` v7.0.2 (node24; supersedes the Dependabot PR). The publish `verify` job and the Pages build job no longer restore the shared npm cache, because both build artifacts that get shipped.
