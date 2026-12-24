@@ -27,10 +27,24 @@ const runnable =
 
 let server;
 let base = '';
+let downloadRequests = 0;
+const downloadName = `layout-scan-e2e-${process.pid}-${Date.now()}.txt`;
 beforeAll(async () => {
   server = http.createServer((req, res) => {
     // Never answers: the audit is still navigating when the signal arrives.
     if (req.url === '/never') return;
+    if (req.url.startsWith('/file')) {
+      downloadRequests++;
+      res.setHeader('content-type', 'application/octet-stream');
+      res.setHeader('content-disposition', `attachment; filename=${downloadName}`);
+      return res.end('layout-scan e2e download probe');
+    }
+    if (req.url === '/download') {
+      res.setHeader('content-type', 'text/html');
+      return res.end(
+        `<!doctype html><p>ok</p><a id=a href=/file download=${downloadName}>d</a><script>onload=()=>{a.click();window.open('/file?popup')}</script>`,
+      );
+    }
     res.end('<!doctype html><p>ok</p>');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -97,4 +111,145 @@ describe.skipIf(!runnable)('1.6.2: signals during a CDP-fallback audit (R4-B1)',
       }
     });
   }
+});
+
+// The browser is started through a wrapper that points the fresh profile's download directory at a
+// temporary folder first, so even a regression cannot write into the real ~/Downloads (on macOS
+// Chrome ignores $HOME for it).
+const PREFS_WRAPPER = `#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    --user-data-dir=*) d="\${a#--user-data-dir=}"; mkdir -p "$d/Default"
+      printf '{"download":{"default_directory":"%s","directory_upgrade":true,"prompt_for_download":false},"savefile":{"default_directory":"%s"}}' "$LS_DOWNLOAD_DIR" "$LS_DOWNLOAD_DIR" > "$d/Default/Preferences";;
+  esac
+done
+exec "$LS_REAL_BROWSER" "$@"
+`;
+
+describe.skipIf(!runnable)('1.6.2: an audited page cannot download files (R4-M2)', () => {
+  it('denies downloads from the page and its popups', async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-dl-'));
+    const downloads = path.join(work, 'downloads');
+    const cwd = path.join(work, 'cwd');
+    const wrapper = path.join(work, 'browser.sh');
+    fs.mkdirSync(downloads);
+    fs.mkdirSync(cwd);
+    fs.writeFileSync(wrapper, PREFS_WRAPPER, { mode: 0o755 });
+    const realDownload = path.join(os.homedir(), 'Downloads', downloadName);
+    try {
+      downloadRequests = 0;
+      const res = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [cli, 'check', `${base}/download`, '--viewport', '375x812', '--wait-cls', '2500'], {
+          cwd,
+          env: { ...process.env, LAYOUT_SCAN_BROWSER_PATH: wrapper, LS_REAL_BROWSER: browser, LS_DOWNLOAD_DIR: downloads },
+          stdio: 'ignore',
+        });
+        child.on('exit', (code) => resolve({ code }));
+      });
+      expect(res.code).toBe(0);
+      expect(downloadRequests).toBeGreaterThan(0); // the page really tried
+      await wait(500);
+      expect(fs.readdirSync(downloads)).toEqual([]);
+      expect(fs.readdirSync(cwd)).toEqual([]);
+      expect(fs.existsSync(realDownload)).toBe(false);
+    } finally {
+      // only ever this test's own uniquely named probe file
+      if (fs.existsSync(realDownload) && fs.readFileSync(realDownload, 'utf8') === 'layout-scan e2e download probe') {
+        fs.unlinkSync(realDownload);
+      }
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
+// A fake `playwright` package resolved from the working directory: no real browser needed.
+const FAKE_PLAYWRIGHT = `
+const report = { url: 'http://fake.test/', timestamp: 1, viewport: { width: 375, height: 812 }, clsTotal: 0, cls: [], overflow: [], sticky: [], stacking: [], totalIssues: 0 };
+const never = () => new Promise(() => {});
+module.exports.chromium = {
+  launch: async () => ({
+    newPage: async () => {
+      let target = '';
+      let evaluations = 0;
+      return {
+        goto: async (url) => { target = url; if (url.includes('/never')) await never(); return { status: () => 200 }; },
+        url: () => target,
+        evaluate: async () => (evaluations++ === 0 || !target.includes('/shot-hang') ? report : never()),
+        screenshot: async () => (target.includes('/shot-hang') ? never() : new Uint8Array([137, 80, 78, 71])),
+        close: async () => {},
+      };
+    },
+    close: async () => {},
+  }),
+};
+`;
+
+function fakePlaywrightDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-fakepw-'));
+  const pkg = path.join(dir, 'node_modules', 'playwright');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"playwright","version":"0.0.0","main":"index.js"}');
+  fs.writeFileSync(path.join(pkg, 'index.js'), FAKE_PLAYWRIGHT);
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"t","private":true}');
+  return dir;
+}
+
+const rpc = (id, method, params) => `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
+const auditCall = (id, url, extra = {}) => rpc(id, 'tools/call', { name: 'audit_url', arguments: { url, viewport: 'mobile', ...extra } });
+
+describe.skipIf(!fs.existsSync(cli) || process.platform === 'win32')('1.6.2: MCP server robustness (R4-M1, R4-L1, R4-L3)', () => {
+  it('a screenshot that never finishes fails after the deadline and the next call still answers', async () => {
+    const dir = fakePlaywrightDir();
+    try {
+      const child = spawn(process.execPath, [cli, 'mcp'], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.on('data', (c) => (out += c));
+      child.stdin.write(auditCall(1, 'http://fake.test/shot-hang', { screenshot: true }));
+      child.stdin.write(auditCall(2, 'http://fake.test/ok'));
+      const started = Date.now();
+      while (Date.now() - started < 60_000 && out.split('\n').filter(Boolean).length < 2) await wait(200);
+      child.stdin.end();
+      const lines = out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      expect(lines).toHaveLength(2);
+      expect(lines[0].id).toBe(1);
+      expect(lines[0].result.isError).toBe(true);
+      expect(lines[0].result.content[0].text).toMatch(/Timed out after 30000 ms capturing the annotated screenshot/);
+      expect(lines[1].id).toBe(2);
+      expect(lines[1].result.isError).not.toBe(true);
+      await new Promise((r) => child.on('exit', r));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT']) {
+    it(`${signal} during a Playwright-path audit stops the MCP server`, async () => {
+      const dir = fakePlaywrightDir();
+      try {
+        const child = spawn(process.execPath, [cli, 'mcp'], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+        const exited = new Promise((r) => child.on('exit', (code, sig) => r({ code, sig })));
+        child.stdin.write(auditCall(1, 'http://fake.test/never'));
+        await wait(1_500);
+        child.kill(signal);
+        const res = await Promise.race([exited, wait(15_000).then(() => 'still running')]);
+        if (res === 'still running') child.kill('SIGKILL');
+        expect(res).toEqual({ code: null, sig: signal });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it('a client that closes stdout does not crash the server with EPIPE', async () => {
+    const child = spawn(process.execPath, [cli, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (c) => (stderr += c));
+    child.stdout.destroy();
+    const exited = new Promise((r) => child.on('exit', (code, sig) => r({ code, sig })));
+    for (let i = 1; i <= 20; i++) child.stdin.write(rpc(i, 'tools/list', {}));
+    child.stdin.end();
+    const res = await exited;
+    expect(stderr).not.toMatch(/EPIPE|Error|at /);
+    expect(res).toEqual({ code: 0, sig: null });
+  });
 });

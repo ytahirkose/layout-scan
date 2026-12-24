@@ -877,48 +877,57 @@ export async function evaluateWithDeadline(
   auditInput: PageAuditInput,
   timeoutMs = auditDeadlineMs(auditInput),
 ): Promise<LayoutReport> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new Error(
-            `Timed out after ${timeoutMs} ms evaluating the layout audit in the page (is its main thread blocked?).`,
-          ),
-        ),
-      timeoutMs,
-    );
-  });
-  try {
-    return await Promise.race([evaluatePageWithPageLike(page, auditInput), deadline]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  return withDeadline(
+    evaluatePageWithPageLike(page, auditInput),
+    timeoutMs,
+    'evaluating the layout audit in the page (is its main thread blocked?)',
+  );
 }
 
+/** `rmSync` options for temporary profiles: retries cover files still locked (Windows) or busy. */
+const RM_PROFILE_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
+
 /**
- * Browsers launched by the CDP fallback that are still running. If the process is interrupted
- * (SIGINT/SIGTERM/SIGHUP, e.g. Ctrl+C or an MCP client stopping the server) or exits while an
- * audit runs, they are killed and their temporary profiles removed, instead of leaving an
- * orphaned headless Chrome with an open DevTools port.
+ * Browsers launched for an audit (CDP fallback or Playwright) that are still running. If the
+ * process is interrupted (SIGINT/SIGTERM/SIGHUP, e.g. Ctrl+C or an MCP client stopping the
+ * server) or exits while an audit runs, they are stopped and their temporary profiles removed,
+ * instead of leaving an orphaned headless browser (with an open DevTools port on the CDP path).
  */
 interface LiveBrowser {
-  child: ReturnType<typeof spawn>;
-  userDataDir: string;
+  /** Graceful, bounded stop; idempotent. */
+  stop: () => Promise<void>;
+  /** Last resort on `process.exit` (synchronous). */
+  killSync: () => void;
 }
 const liveBrowsers = new Set<LiveBrowser>();
 const CLEANUP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
-/** Last resort on `process.exit`: synchronous, so only SIGKILL and a best-effort removal. */
+function registerLiveBrowser(browser: LiveBrowser): void {
+  liveBrowsers.add(browser);
+  installBrowserCleanup();
+}
+
+/** Stops a registered browser and forgets it. */
+async function releaseLiveBrowser(browser: LiveBrowser): Promise<void> {
+  try {
+    await browser.stop();
+  } finally {
+    liveBrowsers.delete(browser);
+    if (liveBrowsers.size === 0) uninstallBrowserCleanup();
+  }
+}
+
+/** Stops every running audit browser (signals, a vanished MCP client). */
+function stopAllLiveBrowsers(): Promise<void> {
+  return Promise.all([...liveBrowsers].map((b) => releaseLiveBrowser(b).catch(() => undefined))).then(
+    () => undefined,
+  );
+}
+
 function killLiveBrowsersSync(): void {
   for (const browser of liveBrowsers) {
     try {
-      if (browser.child.exitCode === null && browser.child.signalCode === null) browser.child.kill('SIGKILL');
-    } catch {
-      // ignore
-    }
-    try {
-      fs.rmSync(browser.userDataDir, { recursive: true, force: true });
+      browser.killSync();
     } catch {
       // ignore
     }
@@ -927,43 +936,55 @@ function killLiveBrowsersSync(): void {
 }
 
 /**
- * Stops one browser (SIGTERM, SIGKILL after 1 s) and removes its profile once it has exited, so
- * its helper processes cannot recreate files in the removed directory. Idempotent.
+ * A spawned Chrome: SIGTERM, SIGKILL after 1 s (then a bounded wait for the kill to land), and
+ * only then removes the profile, so helper processes cannot recreate files in it.
  */
-async function stopBrowser(browser: LiveBrowser): Promise<void> {
-  const { child } = browser;
-  if (child.exitCode === null && child.signalCode === null) {
-    const exited = new Promise<void>((resolve) => {
-      let giveUp: ReturnType<typeof setTimeout> | undefined;
-      const killTimer = setTimeout(() => {
+function cdpLiveBrowser(child: ReturnType<typeof spawn>, userDataDir: string): LiveBrowser {
+  return {
+    stop: async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => {
+          let giveUp: ReturnType<typeof setTimeout> | undefined;
+          const killTimer = setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+            giveUp = setTimeout(resolve, 2_000);
+          }, 1_000);
+          child.once('exit', () => {
+            clearTimeout(killTimer);
+            if (giveUp) clearTimeout(giveUp);
+            resolve();
+          });
+        });
         try {
-          child.kill('SIGKILL');
+          child.kill('SIGTERM');
         } catch {
           // ignore
         }
-        // wait (bounded) for the kill to land before the profile is removed
-        giveUp = setTimeout(resolve, 2_000);
-      }, 1_000);
-      child.once('exit', () => {
-        clearTimeout(killTimer);
-        if (giveUp) clearTimeout(giveUp);
-        resolve();
-      });
-    });
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // ignore
-    }
-    await exited;
-  }
-  try {
-    fs.rmSync(browser.userDataDir, { recursive: true, force: true });
-  } catch {
-    // ignore
-  }
-  liveBrowsers.delete(browser);
-  if (liveBrowsers.size === 0) uninstallBrowserCleanup();
+        await exited;
+      }
+      try {
+        fs.rmSync(userDataDir, RM_PROFILE_OPTIONS);
+      } catch {
+        // ignore
+      }
+    },
+    killSync: () => {
+      try {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      try {
+        fs.rmSync(userDataDir, RM_PROFILE_OPTIONS);
+      } catch {
+        // ignore
+      }
+    },
+  };
 }
 
 let stoppingOnSignal = false;
@@ -971,7 +992,7 @@ let stoppingOnSignal = false;
 function onCleanupSignal(signal: NodeJS.Signals): void {
   if (stoppingOnSignal) return;
   stoppingOnSignal = true;
-  void Promise.all([...liveBrowsers].map(stopBrowser)).finally(() => {
+  void stopAllLiveBrowsers().finally(() => {
     stoppingOnSignal = false;
     uninstallBrowserCleanup();
     // Without other listeners, keep Node's default behaviour for the signal: terminate.
@@ -1000,6 +1021,61 @@ function uninstallBrowserCleanup(): void {
   for (const signal of CLEANUP_SIGNALS) process.off(signal, onCleanupSignal);
   process.off('exit', killLiveBrowsersSync);
 }
+
+/** Whether `LAYOUT_SCAN_SANDBOX=1` (or `true`/`yes`) asks to keep Chrome's sandbox on Linux. */
+export function isSandboxRequested(env: Record<string, string | undefined> = process.env): boolean {
+  return /^(1|true|yes)$/i.test(env.LAYOUT_SCAN_SANDBOX ?? '');
+}
+
+/**
+ * Command line of the CDP-fallback browser. On Linux `--no-sandbox` is added (the sandbox often
+ * cannot start in containers/CI) unless `LAYOUT_SCAN_SANDBOX=1` opts in to keeping it.
+ * @internal
+ */
+export function buildCdpLaunchArgs(
+  userDataDir: string,
+  extraArgs: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  return [
+    '--headless=new',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-default-apps',
+    '--disable-sync',
+    '--mute-audio',
+    '--disable-gpu',
+    ...(platform === 'linux' && !isSandboxRequested(env) ? ['--no-sandbox'] : []),
+    ...extraArgs,
+    'about:blank',
+  ];
+}
+
+/**
+ * Rejects when `promise` has not settled after `ms` (the timer is always cleared). Used for every
+ * Playwright call that has no timeout of its own, so a hostile page cannot hang the CLI or the
+ * MCP server.
+ * @internal
+ */
+export async function withDeadline<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms ${what}.`)), ms);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Limits for Playwright steps without a timeout of their own. */
+const PW_STEP_TIMEOUT_MS = 30_000;
+const PW_CLOSE_TIMEOUT_MS = 10_000;
 
 function writePngFile(filePath: string, bytes: Uint8Array): void {
   const resolved = path.resolve(filePath);
@@ -1052,21 +1128,8 @@ async function auditViaNodeCdp(
   }
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-scan-cdp-'));
-  const args = [
-    '--headless=new',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--disable-default-apps',
-    '--disable-sync',
-    '--mute-audio',
-    '--disable-gpu',
-    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
-    ...nav.browserArgs,
-    'about:blank',
-  ];
+  const sandboxRequested = process.platform === 'linux' && isSandboxRequested();
+  const args = buildCdpLaunchArgs(userDataDir, nav.browserArgs);
 
   let child: ReturnType<typeof spawn>;
   try {
@@ -1074,12 +1137,11 @@ async function auditViaNodeCdp(
       stdio: ['ignore', 'ignore', 'pipe'],
     });
   } catch (error) {
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(userDataDir, RM_PROFILE_OPTIONS);
     throw error;
   }
-  const live: LiveBrowser = { child, userDataDir };
-  liveBrowsers.add(live);
-  installBrowserCleanup();
+  const live = cdpLiveBrowser(child, userDataDir);
+  registerLiveBrowser(live);
 
   try {
     const stderr = child.stderr;
@@ -1121,7 +1183,11 @@ async function auditViaNodeCdp(
         detach();
         reject(
           new Error(
-            `Headless browser exited early (code ${String(code)}). ${stderrBuf.trim()}`,
+            `Headless browser exited early (code ${String(code)}). ${stderrBuf.trim()}${
+              sandboxRequested
+                ? ' LAYOUT_SCAN_SANDBOX=1 is set, so Chrome was started with its sandbox: if it cannot start one here (unprivileged user namespaces disabled, e.g. by AppArmor, or no SUID chrome-sandbox helper), enable it on the host or unset LAYOUT_SCAN_SANDBOX to run without the sandbox.'
+                : ''
+            }`,
           ),
         );
       };
@@ -1148,6 +1214,9 @@ async function auditViaNodeCdp(
       const client = await SimpleCdpClient.connect(target.webSocketDebuggerUrl);
       const unsubscribers: Array<() => void> = [];
       try {
+        // An audited page must never write files: deny downloads for the whole default browser
+        // context (this target and every popup it opens) before anything is loaded.
+        await client.send('Browser.setDownloadBehavior', { behavior: 'deny' });
         if (nav.allowedHosts.length > 0) {
           const guard = createRequestGuard(nav.allowedHosts, nav.allowFileUrls);
           unsubscribers.push(
@@ -1261,7 +1330,7 @@ async function auditViaNodeCdp(
 
     return { reports, screenshot: capturedScreenshot };
   } finally {
-    await stopBrowser(live);
+    await releaseLiveBrowser(live);
   }
 }
 
@@ -1348,6 +1417,13 @@ async function auditUrlWithPolicy(
     try {
       browser = await pw.chromium.launch({
         headless: true,
+        timeout: PW_STEP_TIMEOUT_MS,
+        // layout-scan stops the browser itself on these signals (see registerLiveBrowser) and
+        // then terminates; Playwright's own handlers would close it but keep the process alive.
+        handleSIGINT: false,
+        handleSIGTERM: false,
+        handleSIGHUP: false,
+        ...(process.platform === 'linux' && isSandboxRequested() ? { chromiumSandbox: true } : {}),
         ...(nav.browserArgs.length > 0 ? { args: nav.browserArgs } : {}),
       });
     } catch {
@@ -1357,21 +1433,34 @@ async function auditUrlWithPolicy(
     }
 
     if (browser) {
+      const launched = browser;
+      // Playwright kills its browsers on process exit by itself; killSync has nothing to add.
+      const live: LiveBrowser = {
+        stop: () => withDeadline(launched.close(), PW_CLOSE_TIMEOUT_MS, 'closing the browser').catch(() => undefined),
+        killSync: () => undefined,
+      };
+      registerLiveBrowser(live);
       try {
         const pwReports: LayoutReport[] = [];
         for (const vp of viewports) {
           const isMobile = vp.width < MOBILE_EMULATION_MAX_WIDTH;
           // Same emulation as the CDP fallback (meta viewport honoured on mobile, touch enabled),
           // so the verdict does not depend on whether Playwright is installed.
-          const page = await browser.newPage({
-            viewport: { width: vp.width, height: vp.height },
-            deviceScaleFactor: 1,
-            isMobile,
-            hasTouch: isMobile,
-          });
+          const page = await withDeadline(
+            launched.newPage({
+              viewport: { width: vp.width, height: vp.height },
+              deviceScaleFactor: 1,
+              isMobile,
+              hasTouch: isMobile,
+              // Downloads are cancelled: an audited page must never write files.
+              acceptDownloads: false,
+            }),
+            PW_STEP_TIMEOUT_MS,
+            'opening a page',
+          );
           try {
             if (nav.allowedHosts.length > 0) {
-              await installPlaywrightRequestGuard(page, nav);
+              await withDeadline(installPlaywrightRequestGuard(page, nav), PW_STEP_TIMEOUT_MS, 'installing the host allowlist');
             }
             // Navigation / timeout / evaluation errors are real failures: surface them.
             const response = await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
@@ -1388,14 +1477,18 @@ async function auditUrlWithPolicy(
               (screenshotPath || nav.captureScreenshot) &&
               (!capturedScreenshot || (!capturedFromFailure && failed))
             ) {
-              const bytes = await captureAnnotatedScreenshot(page, report);
+              const bytes = await withDeadline(
+                captureAnnotatedScreenshot(page, report),
+                PW_STEP_TIMEOUT_MS,
+                'capturing the annotated screenshot (is the page\'s main thread blocked?)',
+              );
               if (bytes) {
                 capturedScreenshot = bytes;
                 capturedFromFailure = failed;
               }
             }
           } finally {
-            await page.close().catch(() => undefined);
+            await withDeadline(page.close(), PW_CLOSE_TIMEOUT_MS, 'closing the page').catch(() => undefined);
           }
         }
         if (screenshotPath && capturedScreenshot) {
@@ -1403,7 +1496,7 @@ async function auditUrlWithPolicy(
         }
         reports = pwReports;
       } finally {
-        await browser.close().catch(() => undefined);
+        await releaseLiveBrowser(live);
       }
     }
   }
@@ -2822,6 +2915,12 @@ export function isDirectCliExecution(
 }
 
 if (isDirectCliExecution()) {
+  // The reader of stdout went away (an MCP client that quit, `| head`): stop any audit browser
+  // and exit quietly instead of crashing with an EPIPE stack trace.
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') throw error;
+    void stopAllLiveBrowsers().finally(() => process.exit(process.exitCode ?? 0));
+  });
   const argv = process.argv.slice(2);
   if (argv[0] === 'mcp') {
     const parsedMcp = parseMcpArgs(argv.slice(1));

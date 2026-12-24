@@ -75,3 +75,41 @@ describe('1.6.2 review follow-up: zero-width joiners and selectors (R4-L2)', () 
     expect(toSingleLine(once)).toBe(once);
   });
 });
+
+describe('1.6.2 review follow-up: LAYOUT_SCAN_SANDBOX opt-in (R4-M3)', () => {
+  type Build = (dir: string, extra: string[], platform?: string, env?: Record<string, string | undefined>) => string[];
+  const build = (cli as unknown as { buildCdpLaunchArgs?: Build }).buildCdpLaunchArgs;
+
+  it('keeps --no-sandbox on Linux by default (unchanged)', () => {
+    expect(build?.('/tmp/p', [], 'linux', {})).toContain('--no-sandbox');
+    expect(build?.('/tmp/p', [], 'linux', { LAYOUT_SCAN_SANDBOX: '0' })).toContain('--no-sandbox');
+  });
+
+  it('drops --no-sandbox on Linux with LAYOUT_SCAN_SANDBOX=1', () => {
+    for (const value of ['1', 'true', 'YES']) {
+      expect(build?.('/tmp/p', [], 'linux', { LAYOUT_SCAN_SANDBOX: value })).not.toContain('--no-sandbox');
+    }
+  });
+
+  it('never adds --no-sandbox on macOS or Windows; keeps the profile, extra args and about:blank last', () => {
+    for (const platform of ['darwin', 'win32']) {
+      const args = build?.('/tmp/p', ['--proxy-server=http://127.0.0.1:1'], platform, {}) ?? [];
+      expect(args).not.toContain('--no-sandbox');
+      expect(args).toContain('--user-data-dir=/tmp/p');
+      expect(args).toContain('--proxy-server=http://127.0.0.1:1');
+      expect(args.at(-1)).toBe('about:blank');
+    }
+  });
+});
+
+describe('1.6.2 review follow-up: withDeadline (R4-M1)', () => {
+  type WithDeadline = <T>(p: Promise<T>, ms: number, what: string) => Promise<T>;
+  const withDeadline = (cli as unknown as { withDeadline?: WithDeadline }).withDeadline;
+
+  it('rejects with the step name when the promise never settles, and passes results through', async () => {
+    await expect(withDeadline?.(new Promise(() => undefined), 20, 'capturing the screenshot')).rejects.toThrow(
+      /Timed out after 20 ms capturing the screenshot/,
+    );
+    await expect(withDeadline?.(Promise.resolve(7), 1_000, 'x')).resolves.toBe(7);
+  });
+});
