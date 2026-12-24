@@ -398,10 +398,11 @@ function inspectDocumentOverflow(
   if (bodyStyle && ROOT_CLIP_VALUES.has(readOverflowValues(bodyStyle).overflowX)) return null;
   try {
     const ignored = document.querySelectorAll(getIgnoredSelector());
+    const scrollX = typeof window.scrollX === "number" ? window.scrollX : 0;
     for (let i = 0; i < ignored.length; i++) {
       const node = ignored[i];
       const r = node ? ctx.getRect(node) : null;
-      if (r && r.right > viewportWidth + tolerance) return null;
+      if (r && r.right + scrollX > viewportWidth + tolerance) return null;
     }
   } catch {
     // ignore selector errors (validated earlier)

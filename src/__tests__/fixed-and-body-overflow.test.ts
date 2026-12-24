@@ -93,4 +93,41 @@ describe("reports", () => {
       /Baseline is not a layout-scan report/,
     );
   });
+
+  it("accounts for window.scrollX when an ignored element widens the document", () => {
+    document.body.innerHTML = '<div data-layout-scan-ignore style="width:10px;height:10px"></div>';
+    const ignored = document.body.querySelector("[data-layout-scan-ignore]")!;
+    ignored.getBoundingClientRect = () => new DOMRect(300, 0, 200, 10);
+    const origScrollWidth = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      "scrollWidth",
+    );
+    const origClientWidth = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      "clientWidth",
+    );
+    const origScrollX = Object.getOwnPropertyDescriptor(window, "scrollX");
+    Object.defineProperty(document.documentElement, "scrollWidth", {
+      configurable: true,
+      value: 700,
+    });
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      value: 375,
+    });
+    Object.defineProperty(window, "scrollX", { configurable: true, value: 200 });
+    try {
+      expect(scanLayout({ checkCls: false } as never).overflow).toEqual([]);
+    } finally {
+      if (origScrollWidth) {
+        Object.defineProperty(document.documentElement, "scrollWidth", origScrollWidth);
+      }
+      if (origClientWidth) {
+        Object.defineProperty(document.documentElement, "clientWidth", origClientWidth);
+      }
+      if (origScrollX) {
+        Object.defineProperty(window, "scrollX", origScrollX);
+      }
+    }
+  });
 });

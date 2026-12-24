@@ -263,7 +263,9 @@ export async function auditViaNodeCdp(run: AuditRun): Promise<AuditRunResult> {
       } finally {
         for (const off of unsubscribers) off();
         client.close();
-        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${target.id}`).catch(() => undefined);
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${target.id}`, {
+          signal: AbortSignal.timeout(5_000),
+        }).catch(() => undefined);
       }
     }
 

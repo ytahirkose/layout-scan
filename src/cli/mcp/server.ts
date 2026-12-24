@@ -53,30 +53,39 @@ export function startMcpStdioServer(
   };
 
   const MAX_LINE_BYTES = 10 * 1024 * 1024;
+  let discardingOversized = false;
+  const writeLineTooLarge = () => {
+    const errRes: JsonRpcResponse = {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Request exceeds maximum line size (10 MiB)" },
+    };
+    outputStream.write(`${JSON.stringify(errRes)}\n`);
+  };
   inputStream.setEncoding?.("utf8");
   inputStream.on("data", (chunk: string | Buffer) => {
     buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (buffer.length > MAX_LINE_BYTES && !buffer.includes("\n")) {
+    if (discardingOversized) {
+      const nl = buffer.indexOf("\n");
+      if (nl === -1) {
+        buffer = "";
+        return;
+      }
+      buffer = buffer.slice(nl + 1);
+      discardingOversized = false;
+    }
+    if (Buffer.byteLength(buffer, "utf8") > MAX_LINE_BYTES && !buffer.includes("\n")) {
       buffer = "";
-      const errRes: JsonRpcResponse = {
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32600, message: "Request exceeds maximum line size (10 MiB)" },
-      };
-      outputStream.write(`${JSON.stringify(errRes)}\n`);
+      discardingOversized = true;
+      writeLineTooLarge();
       return;
     }
     let newlineIndex = buffer.indexOf("\n");
     while (newlineIndex !== -1) {
       const line = buffer.slice(0, newlineIndex);
       buffer = buffer.slice(newlineIndex + 1);
-      if (line.length > MAX_LINE_BYTES) {
-        const errRes: JsonRpcResponse = {
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32600, message: "Request exceeds maximum line size (10 MiB)" },
-        };
-        outputStream.write(`${JSON.stringify(errRes)}\n`);
+      if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
+        writeLineTooLarge();
       } else {
         enqueue(line);
       }

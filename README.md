@@ -82,15 +82,15 @@ await expectNoLayoutBugs(page, {
 | Capability | `layout-scan` | `@playwright/mcp` | `chrome-devtools-mcp` | `axe-core` | Lighthouse |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | Runtime dependencies | **0** | Multiple | Multiple | 0 | Heavy |
-| Trapped `z-index` / captured `fixed` root-cause | ✅ (15+ W3C rules) | ❌ | ❌ | ❌ | ❌ |
-| Broken `position: sticky` (`hidden` vs `clip`) | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Mobile horizontal overflow (box, text content, page) | ✅ | ❌ | ❌ | ❌ | Partial |
-| Live CLS ghost arrows + React 19/18 file:line | ✅ | ❌ | Trace insight | ❌ | Score/nodes |
-| Touch targets (`<24px`/`<44px`) & crowding | ✅ (WCAG 2.2) | ❌ | Via Lighthouse | ✅ | ✅ |
-| Color contrast + deterministic hex fix | ✅ (alpha-composited, dark-scheme aware) | ❌ | Via Lighthouse | ✅ | ✅ |
-| Token-efficient MCP tool with typed (`structuredContent`) results | ✅ (`get_layout_snapshot`, `audit_url`) | Accessibility tree | Perf trace / Lighthouse | ❌ | ❌ |
-| SARIF 2.1.0 + PR comment + annotated PNG | ✅ | ❌ | ❌ | Via wrappers | JSON/HTML |
-| GitHub Actions annotations + baseline (new-only) gating | ✅ | ❌ | ❌ | ❌ | Via LHCI |
+| Trapped `z-index` / captured `fixed` root-cause | Yes (15+ W3C rules) | No | No | No | No |
+| Broken `position: sticky` (`hidden` vs `clip`) | Yes | No | No | No | No |
+| Mobile horizontal overflow (box, text content, page) | Yes | No | No | No | Partial |
+| Live CLS ghost arrows + React 19/18 file:line | Yes | No | Trace insight | No | Score/nodes |
+| Touch targets (`<24px`/`<44px`) & crowding | Yes (WCAG 2.2) | No | Via Lighthouse | Yes | Yes |
+| Color contrast + deterministic hex fix | Yes (alpha-composited, dark-scheme aware) | No | Via Lighthouse | Yes | Yes |
+| Token-efficient MCP tool with typed (`structuredContent`) results | Yes (`get_layout_snapshot`, `audit_url`) | Accessibility tree | Perf trace / Lighthouse | No | No |
+| SARIF 2.1.0 + PR comment + annotated PNG | Yes | No | No | Via wrappers | JSON/HTML |
+| GitHub Actions annotations + baseline (new-only) gating | Yes | No | No | No | Via LHCI |
 
 ---
 
@@ -99,12 +99,12 @@ await expectNoLayoutBugs(page, {
 - **Trapped `z-index` & Captured `fixed`**: Checks all 15+ W3C stacking-context triggers, exempts `:modal`/`:popover-open` & root `isolation: isolate`, distinguishes latent vs. active traps, and flags `position: fixed` captured by `transform`/`filter`.
 - **Broken `position: sticky`**: Flags `overflow: hidden`, non-scrolling `auto`/`scroll`, missing insets, and `no-scroll-room` while respecting `overflow: clip`.
 - **Horizontal Overflow & CWV CLS**: Finds `+Npx` overflowing culprits (`window.scrollX`-aware, `position: fixed` aware) and Core Web Vitals session-window CLS with `dx`/`dy` ghost overlays.
-- **WCAG 2.2 Touch Targets & Color Contrast (opt-in CI gate)**: `findSmallTouchTargets` checks interactive hit areas (`< 24px` error unless the WCAG 2.5.8 spacing exception passes, inline links in sentences and `.sr-only` skip links exempt, `< 44px` mobile/tablet warning); `findLowContrastElements` alpha-composites ancestor backgrounds (supporting `rgb`/`rgba`/modern `rgb(r g b / a)`/hex/`oklch`/`oklab`/`lch`/`lab`/`color(srgb|display-p3)`/`transparent`/CSS named colors) and emits a deterministic compliant `suggestedColor` hex fix. Enable CI failure via `--check-a11y` or `failOn: { touchTargets: true, contrast: true }`.
+- **WCAG 2.2 Touch Targets & Color Contrast (opt-in CI gate)**: `findSmallTouchTargets` checks interactive hit areas (`< 24px` error unless the WCAG 2.5.8 spacing exception passes; inline prose links and `.sr-only` skip links exempt). `findLowContrastElements` alpha-composites ancestor backgrounds (supporting modern CSS Color 4 syntaxes) and suggests a compliant hex color. Enable CI failure via `--check-a11y` or `failOn: { touchTargets: true, contrast: true }`.
 - **Token-Efficient Agent Snapshots & MCP Server**: `formatAgentSnapshot(report, { format: 'text' | 'json', maxPerCategory, includeRects })` and MCP tool `get_layout_snapshot` (sharing `--allow-file-urls` / `--allowed-hosts` guards with `audit_url`).
 - **GitHub PR Comments, Regression Diffing & SARIF 2.1.0**: Safe Markdown PR tables, fingerprint-based diffs (`diffLayoutReports`), and GitHub Code Scanning SARIF 2.1.0 logs with 6 rules.
-- **Agent-Ready MCP (v1.6)**: MCP 2025-11-25 with typed `structuredContent` results, bounded output on huge pages, an opt-in annotated screenshot (capped, ~1.4k image tokens at 1280x800), and an `--allowed-hosts` allowlist enforced for the whole headless browser (frames, workers, service workers, WebSockets and redirects go through a loopback proxy that refuses other hosts; see SECURITY.md for the exact coverage and limits).
-- **Fewer False Passes (v1.6)**: text-content overflow (long URLs, `pre`/`code`/`table`) and unexplained page scroll, dark-`color-scheme` contrast, HTTP error pages rejected, and identical mobile emulation with or without Playwright (missing `<meta name="viewport">` is flagged).
-- **Baseline Gating & GitHub Annotations (v1.5)**: `compareWithBaseline` / `--baseline` fail CI only on new blocking findings; `formatGitHubAnnotations` / `--format github` annotate the workflow run and PR diff (React `file:line`); `--viewport WxH` and `ignoreSelectors` / `--ignore` for custom sizes and third-party widgets.
+- **Agent-Ready MCP**: MCP 2025-11-25 with typed `structuredContent` results, bounded output on huge pages, opt-in annotated screenshots, and an `--allowed-hosts` loopback proxy allowlist covering frames, workers, WebSockets, and redirects (see `SECURITY.md` for limits).
+- **Fewer False Passes**: text-content overflow (long URLs, `pre`/`code`/`table`) and unexplained page scroll, dark-`color-scheme` contrast, HTTP error rejection, and consistent mobile emulation (flags missing `<meta name="viewport">`).
+- **Baseline Gating & GitHub Annotations**: `compareWithBaseline` / `--baseline` fail CI only on new blocking findings; `formatGitHubAnnotations` / `--format github` annotate the PR diff (React `file:line`); `--viewport WxH` and `ignoreSelectors` / `--ignore` handle custom sizes and third-party widgets.
 
 ---
 
@@ -121,7 +121,7 @@ await expectNoLayoutBugs(page, {
 | `formatGitHubAnnotations` | `layout-scan`, `layout-scan/playwright` | GitHub Actions `::error`/`::warning` annotations (repo-relative `file`/`line`) |
 | `compareWithBaseline` / `parseBaselineReports` | `layout-scan`, `layout-scan/playwright` | Fail only on new blocking findings vs a saved JSON report |
 | `expectNoLayoutBugs` / `captureAnnotatedScreenshot` | `layout-scan/playwright` | Playwright CI assertion & numbered PNG screenshot annotator |
-| `layout-scan check` / `layout-scan mcp` | CLI binary | Headless URL audit (`--check-a11y`, `--viewport WxH`, `--ignore`, `--baseline`, `--format sarif\|github`, `--pr-comment`, `--screenshot`, `--allow-http-errors`) & MCP server |
+| `layout-scan check` / `layout-scan mcp` | CLI binary | Headless URL audit (`--check-a11y`, `--viewport WxH`, `--ignore`, `--baseline`, `--format agent\|json\|pr-comment\|sarif\|github`, `--pr-comment`, `--screenshot`, `--allow-http-errors`) & MCP server |
 
 ---
 

@@ -12,11 +12,11 @@ interface CdpTargetInfo {
   webSocketDebuggerUrl: string;
 }
 
-export async function createCdpTarget(port: number): Promise<CdpTargetInfo> {
+export async function createCdpTarget(port: number, timeoutMs = 10_000): Promise<CdpTargetInfo> {
   const endpoint = `http://127.0.0.1:${port}/json/new?about:blank`;
-  let res = await fetch(endpoint, { method: "PUT" });
+  let res = await fetch(endpoint, { method: "PUT", signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) {
-    res = await fetch(endpoint, { method: "GET" });
+    res = await fetch(endpoint, { method: "GET", signal: AbortSignal.timeout(timeoutMs) });
   }
   if (!res.ok) {
     throw new Error(`Failed to open CDP page target (HTTP ${res.status}).`);

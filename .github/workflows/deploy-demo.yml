@@ -37,7 +37,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install and build
-        run: npm ci && npm run build
+        run: npm ci --ignore-scripts && npm run build
 
       - name: Prepare Pages artifact
         run: |

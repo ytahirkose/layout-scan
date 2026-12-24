@@ -54,8 +54,9 @@ export function waitForDevToolsPort(
 
     const onData = (chunk: Buffer) => {
       if (settled) return;
-      if (stderrBuf.length < 65_536) {
-        stderrBuf += chunk.toString("utf8");
+      stderrBuf += chunk.toString("utf8");
+      if (stderrBuf.length > 65_536) {
+        stderrBuf = stderrBuf.slice(-65_536);
       }
       const match = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
       if (match?.[1]) {

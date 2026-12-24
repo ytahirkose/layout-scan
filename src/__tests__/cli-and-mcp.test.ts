@@ -500,3 +500,46 @@ describe("review fixes: control characters and selector tokenizer", () => {
     expect(checkSelectorSyntax("a\\")).toMatch(/backslash/);
   });
 });
+
+describe("MCP oversized line framing and DevTools stderr tail", () => {
+  it("discards bytes of an oversized MCP line until newline and parses the next request", async () => {
+    const { PassThrough } = await import("node:stream");
+    const { startMcpStdioServer } = await import("../cli/mcp/server");
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let written = "";
+    output.on("data", (chunk: Buffer) => {
+      written += chunk.toString("utf8");
+    });
+    const done = startMcpStdioServer(input, output, { auditUrl: stub() });
+    const big = "x".repeat(5 * 1024 * 1024);
+    input.write(`${big}`);
+    input.write(`${big}`);
+    input.write(`${big}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 42, method: "ping" })}\n`);
+    input.end();
+    await done;
+    const lines = written
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { id: number | null; error?: { code: number }; result?: object },
+      );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({ id: null, error: { code: -32600 } });
+    expect(lines[1]).toMatchObject({ id: 42, result: {} });
+  });
+
+  it("matches DevTools listening port even after more than 64 KiB of noisy stderr", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { PassThrough } = await import("node:stream");
+    const { waitForDevToolsPort } = await import("../cli/browser/launch");
+    const child = new EventEmitter();
+    const stderr = new PassThrough();
+    const promise = waitForDevToolsPort(child as never, stderr, "chromium");
+    stderr.write("noise ".repeat(14_000));
+    stderr.write("\nDevTools listening on ws://127.0.0.1:49152/devtools/browser/abc\n");
+    await expect(promise).resolves.toBe(49152);
+  });
+});
