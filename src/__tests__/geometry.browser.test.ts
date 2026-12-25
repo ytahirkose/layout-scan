@@ -35,6 +35,18 @@ describe("detectors on a phone-sized page", () => {
     expect(issues[0]?.viewportWidth).toBe(375);
   });
 
+  it("overflow: an ignored wide element stays ignored after scrolling to the right", async () => {
+    await page.viewport(375, 812);
+    show(
+      `<div><div><div data-layout-scan-ignore style="position:absolute;width:1000px;height:10px"></div></div></div>`,
+    );
+    // Not walked with this depth, so only the check of the whole document can know about it.
+    expect(findOverflowElements(document, 1, 2)).toEqual([]);
+    window.scrollTo(1000, 0);
+    expect(window.scrollX).toBeGreaterThan(600);
+    expect(findOverflowElements(document, 1, 2)).toEqual([]);
+  });
+
   it("sticky: finds the ancestor that stops it", () => {
     const list = `<div style="height:2000px"><h2 id="s" style="position:sticky;top:0">T</h2></div>`;
     show(`<div id="box" style="overflow:hidden">${list}</div>`);

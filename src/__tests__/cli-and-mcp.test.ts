@@ -531,6 +531,30 @@ describe("MCP oversized line framing and DevTools stderr tail", () => {
     expect(lines[1]).toMatchObject({ id: 42, result: {} });
   });
 
+  it("drops the rest of an oversized line that arrives in pieces and answers the next request", async () => {
+    const { PassThrough } = await import("node:stream");
+    const { startMcpStdioServer } = await import("../cli/mcp/server");
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let written = "";
+    output.on("data", (chunk: Buffer) => {
+      written += chunk.toString("utf8");
+    });
+    const done = startMcpStdioServer(input, output, { auditUrl: stub() });
+    // The limit is passed before the newline comes: what follows still belongs to the same line.
+    const big = "x".repeat(4 * 1024 * 1024);
+    for (let i = 0; i < 4; i++) input.write(big);
+    input.write("the end of it\n");
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" })}\n`);
+    input.end();
+    await done;
+    const lines = written
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { id: number | null; error?: { code: number } });
+    expect(lines).toMatchObject([{ id: null, error: { code: -32600 } }, { id: 7 }]);
+  });
+
   it("matches DevTools listening port even after more than 64 KiB of noisy stderr", async () => {
     const { EventEmitter } = await import("node:events");
     const { PassThrough } = await import("node:stream");
