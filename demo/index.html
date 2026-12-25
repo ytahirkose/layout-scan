@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>layout-scan v1.8.0 — CSS Nightmare Playground</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23111827'/%3E%3Cpath d='M10 8v16h13' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3C/svg%3E" />
     <style>
       :root {
         color-scheme: dark;
@@ -235,6 +236,9 @@
         background: #0f172a;
         border: 1px solid #334155;
       }
+      .table-wrap.is-fixed {
+        overflow-x: auto;
+      }
       .pricing-table.is-broken {
         width: 1550px;
       }
@@ -269,12 +273,12 @@
         margin-bottom: 12px;
       }
       .cls-slot-reserved {
-        min-height: 220px;
+        min-height: 300px;
         border: 1px dashed rgba(74, 222, 128, 0.35);
         border-radius: 8px;
       }
       .cls-banner {
-        min-height: 220px;
+        min-height: 300px;
         background: linear-gradient(135deg, #0369a1, #1d4ed8);
         border: 1px solid #38bdf8;
         border-radius: 8px;
@@ -427,6 +431,10 @@
         padding: 12px;
       }
     </style>
+    <script>
+      // "Fix All Bugs" reloads the page: show it once the fixes are applied.
+      if (location.hash === '#fixed') document.documentElement.style.visibility = 'hidden';
+    </script>
   </head>
   <body>
     <main class="shell">
@@ -465,7 +473,7 @@
         </div>
         <div class="toggle-card">
           <h3>4. Dynamic CLS Shift</h3>
-          <p>Waits 650ms (clearing Chromium's 500ms input window) then injects an async promo banner pushing down the CTA.</p>
+          <p>Scrolls to scenario 4 and injects a banner 650ms later. Chromium ignores shifts within 500ms of an input.</p>
           <button id="trigger-cls" class="btn btn-bug" type="button">Inject Async Banner (CLS)</button>
           <button id="toggle-cls-reserve" class="btn" type="button">Mode: Unreserved (Causes CLS)</button>
         </div>
@@ -509,32 +517,34 @@
         <section class="arena">
           <h2>Scenario 3: Mobile / Viewport Horizontal Overflow</h2>
           <p class="arena-sub">Unclipped wide table extending beyond viewport right boundary (isolated from Cards 1, 2 &amp; 4).</p>
-          <table id="demo-pricing-table" class="pricing-table is-broken">
-            <thead>
-              <tr>
-                <th>Plan</th>
-                <th>Seats</th>
-                <th>Bandwidth</th>
-                <th>Compliance</th>
-                <th>Support SLA</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Pro</td>
-                <td>25</td>
-                <td>10 TB</td>
-                <td>SOC 2 Type II</td>
-                <td>15 min response</td>
-              </tr>
-            </tbody>
-          </table>
+          <div id="demo-table-wrap" class="table-wrap">
+            <table id="demo-pricing-table" class="pricing-table is-broken">
+              <thead>
+                <tr>
+                  <th>Plan</th>
+                  <th>Seats</th>
+                  <th>Bandwidth</th>
+                  <th>Compliance</th>
+                  <th>Support SLA</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Pro</td>
+                  <td>25</td>
+                  <td>10 TB</td>
+                  <td>SOC 2 Type II</td>
+                  <td>15 min response</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section class="arena" data-contained="true">
           <h2>Scenario 4: Cumulative Layout Shift (CLS)</h2>
           <p class="arena-sub">
-            Click below to pause <code>650ms</code> (clearing Chrome's 500ms <code>hadRecentInput</code> window) and trigger a real non-input <code>layout-shift</code> (&gt; 0.1) with SVG ghost box &amp; displacement arrow.
+            A banner appears <code>650ms</code> after the click and pushes the box down. The HUD outlines where the box was and draws an arrow to where it went. The score depends on the size of your window.
           </p>
           <div class="cls-toolbar" data-layout-scan-ignore="true">
             <button id="trigger-cls-inline" class="btn btn-bug" type="button">Inject Async Banner (CLS)</button>
@@ -772,6 +782,8 @@
           onReport: handleReport,
           onClsShift(_shift, report) {
             handleReport(report);
+            document.getElementById('cls-status').textContent =
+              `Injected (CLS ${report.clsTotal.toFixed(3)})`;
           },
         });
       };
@@ -857,15 +869,16 @@
 
         const table = document.getElementById('demo-pricing-table');
         table.classList.toggle('is-broken', overflowBroken);
+        document.getElementById('demo-table-wrap').classList.toggle('is-fixed', !overflowBroken);
         oBtn.textContent = overflowBroken
           ? 'Bug: Active (1550px table)'
-          : 'Fixed: width: 100%';
+          : 'Fixed: overflow-x: auto wrapper';
         oBtn.className = `btn ${overflowBroken ? 'btn-bug' : 'btn-ok'}`;
 
         const slot = document.getElementById('cls-banner-slot');
         slot.classList.toggle('cls-slot-reserved', clsReserved);
         clsReserveBtn.textContent = clsReserved
-          ? 'Mode: Reserved 220px Skeleton'
+          ? 'Mode: Reserved (300px slot)'
           : 'Mode: Unreserved (Causes CLS)';
       };
 
@@ -878,6 +891,8 @@
         slot.replaceChildren();
         setClsButtonsDisabled(true);
         clsStatusEl.textContent = '650ms -> injecting...';
+        // The browser only counts shifts inside the viewport.
+        document.querySelector('.cls-toolbar').scrollIntoView({ block: 'start' });
 
         clsTimer = window.setTimeout(() => {
           clsTimer = null;
@@ -889,7 +904,7 @@
           setClsButtonsDisabled(false);
           clsStatusEl.textContent = clsReserved
             ? 'Injected (0 CLS — reserved slot)'
-            : 'Injected (CLS recorded!)';
+            : 'Injected, measuring...';
         }, 650);
       };
 
@@ -919,7 +934,7 @@
       clsTriggerBtn.addEventListener('click', triggerAsyncClsBanner);
       clsInlineBtn.addEventListener('click', triggerAsyncClsBanner);
 
-      fixAllBtn.addEventListener('click', () => {
+      const fixAll = () => {
         if (clsTimer !== null) {
           clearTimeout(clsTimer);
           clsTimer = null;
@@ -933,7 +948,24 @@
         clsStatusEl.textContent = 'Ready (650ms delay, reserved slot)';
         syncUi();
         rescan();
+      };
+
+      fixAllBtn.addEventListener('click', () => {
+        if (!latestReport?.clsTotal) {
+          fixAll();
+          return;
+        }
+        // Recorded shifts count until the page is loaded again, so reload with everything fixed.
+        history.scrollRestoration = 'manual';
+        location.hash = 'fixed';
+        location.reload();
       });
+
+      if (location.hash === '#fixed') {
+        history.replaceState(null, '', location.pathname + location.search);
+        document.documentElement.style.visibility = '';
+        fixAll();
+      }
     </script>
   </body>
 </html>
