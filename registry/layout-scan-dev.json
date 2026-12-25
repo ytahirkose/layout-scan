@@ -3,7 +3,7 @@
   "name": "layout-scan-dev",
   "type": "registry:component",
   "title": "Layout Scan Dev HUD",
-  "description": "Development-only React component that mounts the layout-scan CSS geometry X-ray HUD (CLS vectors, horizontal overflow radar, broken position: sticky, and trapped z-index inspector) with zero production bundle impact. Options are read once on mount, so inline option objects do not restart the HUD.",
+  "description": "React component that shows the layout-scan panel in development: layout shifts, horizontal overflow, broken position: sticky and trapped z-index. The package is not loaded in production. Options are read once on mount.",
   "devDependencies": [
     "layout-scan"
   ],

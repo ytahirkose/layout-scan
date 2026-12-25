@@ -8,7 +8,7 @@ import {
 } from "./dom";
 import { getIgnoredSelector } from "./ignore";
 import { createScanContext } from "./scan-context";
-import { getFixedCaptor, WILL_CHANGE_POSITION_RE } from "./stacking-context";
+import { getFixedCaptor, isTopLayerElement, WILL_CHANGE_POSITION_RE } from "./stacking-context";
 import {
   hasPaintContainment,
   isBodyOverflowPropagated,
@@ -37,6 +37,8 @@ function isClippedByAncestor(
 ): boolean {
   // Position of the box still looking for its containing block ('' = the parent is enough).
   let pending = position === "fixed" || position === "absolute" ? position : "";
+  // An open dialog or popover is laid out against the viewport: no ancestor clips it.
+  if (pending && isTopLayerElement(el)) return false;
 
   for (let ancestor = getComposedParent(el); ancestor; ancestor = getComposedParent(ancestor)) {
     const style = ctx.getStyle(ancestor);
@@ -73,6 +75,8 @@ function isClippedByAncestor(
         }
       }
       if (ancPos === "absolute") pending = ancPos;
+      if ((ancPos === "absolute" || ancPos === "fixed") && isTopLayerElement(ancestor))
+        return false;
     }
   }
 
@@ -95,6 +99,19 @@ function isParkedFixed(el: Element, viewportWidth: number, ctx: ScanContext): bo
     if (readStyleProperty(style, "position") === "fixed") insideFixed = true;
   }
   return insideFixed;
+}
+
+const CONTENT_SELECTOR =
+  "img, picture, video, canvas, svg, iframe, object, embed, input, button, select, textarea, a[href], slot";
+
+/** An empty box that only paints a background, such as a decorative blob behind a hero. */
+function isEmptyDecoration(el: Element): boolean {
+  return (
+    !el.shadowRoot &&
+    !el.textContent?.trim() &&
+    !el.matches(CONTENT_SELECTOR) &&
+    !el.querySelector(CONTENT_SELECTOR)
+  );
 }
 
 function inspectOverflowForElement(
@@ -124,10 +141,10 @@ function inspectOverflowForElement(
   const exceedsLeft = leftOverflow > tolerance;
 
   if (!exceedsRight && !exceedsLeft) return null;
-  // Entirely parked past the left edge (`left: -9999px` skip links / off-screen a11y text):
-  // in a left-to-right document it neither shows nor makes the page scroll, so it is intentional.
-  if (!exceedsRight && docRight <= 0 && readStyleProperty(style, "direction") !== "rtl") {
-    return null;
+  // Past the left edge only: a left-to-right document does not scroll there. A box that is parked
+  // entirely (`left: -9999px` skip links) or that has no content to cut off is intentional.
+  if (!exceedsRight && readStyleProperty(style, "direction") !== "rtl") {
+    if (docRight <= 0 || isEmptyDecoration(el)) return null;
   }
   if (isClippedByAncestor(el, position, viewportWidth, tolerance, ctx)) return null;
   if (isParkedFixed(el, viewportWidth, ctx)) return null;

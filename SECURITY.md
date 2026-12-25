@@ -4,10 +4,10 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.7.x` (latest `1.7.6`) | Yes |
+| `1.8.x` (latest `1.8.0`) | Yes |
+| `1.7.x` | Security fixes only |
 | `1.6.x` | Security fixes only |
-| `1.5.x` | Security fixes only |
-| `< 1.5.0` | No (upgrade to `1.7.x`) |
+| `< 1.6.0` | No (upgrade to `1.8.x`) |
 
 Runtime support follows `engines` (`node >= 18`). CI runs the unit suite on Node 22, 24 and 26 and a smoke test of the built package on Node 18 and 20. Node 18 and 20 are end-of-life upstream; they stay supported on a best-effort basis until the next major.
 
@@ -19,7 +19,7 @@ Instead, report vulnerabilities privately via one of the following channels:
 - **GitHub Security Advisories:** https://github.com/ytahirkose/layout-scan/security/advisories/new
 - **Email:** ytahirkose@gmail.com
 
-Include the affected `layout-scan` version, reproduction steps, and potential impact. You will receive an initial response within 72 hours.
+Include the affected `layout-scan` version, reproduction steps, and potential impact. This project has one maintainer. Expect a first answer within a week.
 
 ## Security Model & Threat Boundaries
 
@@ -52,7 +52,7 @@ Include the affected `layout-scan` version, reproduction steps, and potential im
   - The same switches are applied when Playwright is installed. That path is covered by unit tests, but the real-browser e2e suite exercises only the Chrome/Edge fallback.
   - The allowlist governs the browser only, not other processes on the machine.
 - **Redirects:** in addition, the URL each page finally landed on is re-checked after navigation (`1.5.0+`), and the report is discarded on a violation.
-- **Resource limits:** MCP `waitForClsMs` is capped at `30000` ms per call (`1.5.0+`; CLI `--wait-cls` at `120000`), viewports are limited to `100`–`10000` px, and `ignore` accepts at most 50 selectors (syntax-checked before a browser starts), so a single tool call cannot hang the stdio server. Tool text output is capped at 60,000 characters and the opt-in `screenshot` at 1920×1920 px / 1.5 MB.
+- **Resource limits:** MCP `waitForClsMs` is capped at `30000` ms per call (`1.5.0+`; CLI `--wait-cls` at `120000`), viewports are limited to `100`–`10000` px, and `ignore` accepts at most 50 selectors (syntax-checked before a browser starts), so a single tool call cannot hang the stdio server. If the client cancels a call, its browser is stopped. Tool text output is capped at 60,000 characters and the opt-in `screenshot` at 1920×1920 px / 1.5 MB.
 - **HTTP error pages (`1.6.0+`):** a main document answering `>= 400` fails the call instead of being audited.
 
 - **Playwright.** layout-scan does not depend on Playwright; it uses the `playwright` / `playwright-core` installed in the current project (resolved from the working directory, so only run `layout-scan` in checkouts you trust). Use Playwright `>= 1.55.1`: older versions' macOS browser reinstall scripts downloaded installers without TLS certificate checks (GHSA-7mvr-c777-76hp / CVE-2025-59288).

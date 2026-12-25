@@ -1,6 +1,6 @@
 import { LAYOUT_SCAN_VERSION } from "../core/version";
 
-export const HELP_TEXT: string = `layout-scan v${LAYOUT_SCAN_VERSION} — CSS Geometry X-Ray for Humans & AI Agents
+export const HELP_TEXT: string = `layout-scan v${LAYOUT_SCAN_VERSION} - finds the cause of CSS layout bugs
 
 Usage:
   npx layout-scan check <url> [--mobile] [--desktop] [--viewport 390x844] [--max-cls 0.1] [--check-a11y]

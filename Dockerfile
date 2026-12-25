@@ -11,9 +11,11 @@ ENV LAYOUT_SCAN_BROWSER_PATH=/usr/bin/chromium \
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+# NODE_ENV=production would skip the build tools; they are pruned again below.
+RUN npm ci --include=dev --ignore-scripts
 
 COPY src ./src
+COPY scripts ./scripts
 COPY tsconfig.json tsconfig.build.json tsdown.config.ts ./
 RUN npm run build && npm prune --omit=dev
 

@@ -1,5 +1,11 @@
 import type { StackingContextInfo, StackingIssue } from "../../types";
-import { attachNonEnumerable, getComposedParent, isBrowser, makeElementWeakRef } from "./dom";
+import {
+  attachNonEnumerable,
+  getComposedChildren,
+  getComposedParent,
+  isBrowser,
+  makeElementWeakRef,
+} from "./dom";
 import { isIgnoredElement } from "./ignore";
 import { createScanContext } from "./scan-context";
 import {
@@ -64,12 +70,10 @@ function getStackingParticipants(contextEl: Element, ctx: ScanContext): Stacking
   cache.set(contextEl, participants);
   const stack: Array<{ el: Element; exemptWrapper: Element | null }> = [];
   const pushChildren = (el: Element, exemptWrapper: Element | null): void => {
-    const shadow = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
-    for (const list of shadow?.children ? [el.children, shadow.children] : [el.children]) {
-      for (let i = list.length - 1; i >= 0; i--) {
-        const child = list[i];
-        if (child) stack.push({ el: child, exemptWrapper });
-      }
+    const children = getComposedChildren(el);
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (child) stack.push({ el: child, exemptWrapper });
     }
   };
 

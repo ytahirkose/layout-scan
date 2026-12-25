@@ -1243,6 +1243,7 @@ describe("layout-scan", () => {
   it("findOverflowElements detects left-edge and both-edge horizontal overflow", () => {
     const leftOffender = document.createElement("div");
     leftOffender.id = "left-offender";
+    leftOffender.textContent = "Cut off";
     mockRect(leftOffender, { left: -40, right: 100, width: 140, height: 20 });
 
     const bothOffender = document.createElement("div");

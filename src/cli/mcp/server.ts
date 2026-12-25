@@ -1,9 +1,18 @@
+import { stopAllLiveBrowsers } from "../browser/cleanup";
 import { firstLine } from "../text";
 import { handleMcpMessage } from "./protocol";
 import type { JsonRpcRequest, JsonRpcResponse, McpServerDeps } from "./types";
 
+/** A `tools/call` that is waiting or running. */
+interface PendingCall {
+  id: string | number;
+  isRunning: boolean;
+  isCancelled: boolean;
+}
+
 /**
  * Starts a newline-delimited JSON-RPC 2.0 MCP server on `inputStream` / `outputStream`.
+ * Tool calls run one after another (each may start a browser); everything else is answered at once.
  */
 export function startMcpStdioServer(
   inputStream: NodeJS.ReadableStream = process.stdin,
@@ -12,8 +21,19 @@ export function startMcpStdioServer(
 ): Promise<void> {
   let buffer = "";
   let chain = Promise.resolve();
+  const pendingCalls = new Set<PendingCall>();
+  const pendingAnswers = new Set<Promise<void>>();
 
-  const processLine = async (rawLine: string) => {
+  const cancelCall = (requestId: unknown): void => {
+    for (const call of pendingCalls) {
+      if (call.id !== requestId || call.isCancelled) continue;
+      call.isCancelled = true;
+      // Calls run one at a time, so the running browser belongs to this one.
+      if (call.isRunning) void stopAllLiveBrowsers();
+    }
+  };
+
+  const processLine = (rawLine: string): void => {
     const line = rawLine.trim();
     if (!line) return;
 
@@ -30,6 +50,30 @@ export function startMcpStdioServer(
       return;
     }
 
+    if (msg?.method === "notifications/cancelled") {
+      cancelCall(msg.params?.requestId);
+      return;
+    }
+    const id = msg?.id;
+    if (msg?.method !== "tools/call" || (typeof id !== "string" && typeof id !== "number")) {
+      const done = answer(msg).finally(() => pendingAnswers.delete(done));
+      pendingAnswers.add(done);
+      return;
+    }
+    const call: PendingCall = { id, isRunning: false, isCancelled: false };
+    pendingCalls.add(call);
+    chain = chain
+      .then(async () => {
+        if (call.isCancelled) return;
+        call.isRunning = true;
+        await answer(msg, call);
+      })
+      // Never let one failing call poison the chain (which would silently drop all later ones).
+      .catch(() => undefined)
+      .finally(() => pendingCalls.delete(call));
+  };
+
+  const answer = async (msg: JsonRpcRequest, call?: PendingCall): Promise<void> => {
     let response: JsonRpcResponse | null;
     try {
       response = await handleMcpMessage(msg, deps);
@@ -42,14 +86,9 @@ export function startMcpStdioServer(
         error: { code: -32603, message: `Internal error: ${firstLine(message)}` },
       };
     }
-    if (response) {
+    if (response && !call?.isCancelled) {
       outputStream.write(`${JSON.stringify(response)}\n`);
     }
-  };
-
-  // Never let one failing line poison the sequential chain (which would silently drop all later requests).
-  const enqueue = (line: string) => {
-    chain = chain.then(() => processLine(line)).catch(() => undefined);
   };
 
   const MAX_LINE_BYTES = 10 * 1024 * 1024;
@@ -87,7 +126,7 @@ export function startMcpStdioServer(
       if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
         writeLineTooLarge();
       } else {
-        enqueue(line);
+        processLine(line);
       }
       newlineIndex = buffer.indexOf("\n");
     }
@@ -100,9 +139,9 @@ export function startMcpStdioServer(
       if (buffer.trim()) {
         const remaining = buffer;
         buffer = "";
-        enqueue(remaining);
+        processLine(remaining);
       }
-      void chain.then(() => resolve());
+      void Promise.all([chain, ...pendingAnswers]).then(() => resolve());
     });
   });
 }

@@ -39,10 +39,26 @@ export function getShadowHost(node: Node | null | undefined): Element | null {
   return host && host.nodeType === 1 ? host : null;
 }
 
-/** Flat-tree-ish parent: `parentElement`, or the shadow host for top-level shadow children. */
+/**
+ * Parent in the flat tree, which is what layout and painting use: the `<slot>` an element is
+ * assigned to, else `parentElement`, else the shadow host. (Closed roots do not reveal the slot.)
+ */
 export function getComposedParent(el: Element): Element | null {
-  if (el.parentElement) return el.parentElement;
-  return getShadowHost(el.parentNode);
+  return el.assignedSlot ?? el.parentElement ?? getShadowHost(el.parentNode);
+}
+
+/**
+ * Children in the flat tree: those of an open shadow root instead of the light children, and the
+ * assigned elements of a `<slot>` instead of its fallback content.
+ */
+export function getComposedChildren(el: Element): ArrayLike<Element> {
+  if (el.shadowRoot) return el.shadowRoot.children;
+  if (el.localName === "slot") {
+    const slot = el as HTMLSlotElement;
+    const assigned = typeof slot.assignedElements === "function" ? slot.assignedElements() : [];
+    if (assigned.length > 0) return assigned;
+  }
+  return el.children;
 }
 
 // `:disabled` also covers controls inside `<fieldset disabled>`.

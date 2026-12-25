@@ -5,7 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.8.0] - 2026-12-25
+
+### Added
+- The MCP server supports protocol `2026-07-28`, including `server/discover`. Clients that start with `initialize` get the same answers as before.
+- The MCP server answers `tools/list` and `ping` while an audit runs, and stops an audit when the client cancels it.
+
+### Fixed
+- Content in the slots of web components is judged by the component it is rendered in. Before, slides in a carousel component were reported as overflow, text in a card component was compared with the wrong background, and a sticky or `z-index` blocker inside the component was missed.
+- Sticky elements in a scroll container whose content currently fits are no longer reported, for example the first column of a table in an `overflow-x: auto` wrapper on a wide screen.
+- Text over an image or layer that is not its ancestor is no longer reported as low contrast. Its background cannot be known from CSS.
+- An empty decorative box that reaches past the left edge is no longer reported as overflow.
+- Content that is too wide inside an open popover is reported even if the popover is written inside a clipped, transformed element.
+- `localhost:3000?tab=1` works as a URL, and `my-host:3000` gets the hint about the missing scheme.
+- The Docker image builds again.
+
+### Documentation
+- Rewrote the README, the guide and the agent skill in plainer language. The GitHub Actions example uses current action versions.
 
 ## [1.7.6] - 2026-12-25
 

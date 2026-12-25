@@ -26,6 +26,66 @@ function parseExplicitPx(value: string): number | null {
   return null;
 }
 
+/** Largest bottom margin that can stick out of the last in-flow box of `container` (collapsing). */
+function readTrailingMargin(container: Element, ctx: ScanContext): number {
+  let margin = 0;
+  let parent = container;
+  for (let depth = 0; depth < 32; depth++) {
+    let last = parent.lastElementChild;
+    for (; last; last = last.previousElementSibling) {
+      const style = ctx.getStyle(last);
+      const position = style ? readStyleProperty(style, "position") : "";
+      const isInFlow = position !== "absolute" && position !== "fixed";
+      if (style && isInFlow && readStyleProperty(style, "display") !== "none") {
+        margin = Math.max(margin, parseExplicitPx(readStyleProperty(style, "margin-bottom")) ?? 0);
+        break;
+      }
+    }
+    if (!last) break;
+    parent = last;
+  }
+  return margin;
+}
+
+function measureShortScrollPanel(container: Element, ctx: ScanContext): boolean {
+  const style = ctx.getStyle(container);
+  if (!style) return false;
+  const readPx = (prop: string): number | null => parseExplicitPx(readStyleProperty(style, prop));
+  if (readPx("max-height") !== null) return true;
+  // Held open by min-height: the box grows with its content and never scrolls.
+  const minHeight = readPx("min-height");
+  if (minHeight !== null && minHeight >= container.clientHeight - 1) return false;
+
+  const rect = ctx.getRect(container);
+  const range = document.createRange();
+  if (!rect || typeof range.getBoundingClientRect !== "function") return false;
+  range.selectNodeContents(container);
+  const content = range.getBoundingClientRect();
+  if (content.height <= 0) return false;
+  const edge = (readPx("padding-bottom") ?? 0) + (readPx("border-bottom-width") ?? 0);
+  return rect.bottom - edge - content.bottom > readTrailingMargin(container, ctx) + 1;
+}
+
+const shortPanelCache = new WeakMap<ScanContext, WeakMap<Element, boolean>>();
+
+/**
+ * Whether a vertical `overflow: auto | scroll` box that does not scroll right now is still a real
+ * scroll panel: its height is limited, and its content is just short at the moment.
+ */
+function isShortScrollPanel(container: Element, ctx: ScanContext): boolean {
+  let cache = shortPanelCache.get(ctx);
+  if (!cache) {
+    cache = new WeakMap();
+    shortPanelCache.set(ctx, cache);
+  }
+  let isPanel = cache.get(container);
+  if (isPanel === undefined) {
+    isPanel = measureShortScrollPanel(container, ctx);
+    cache.set(container, isPanel);
+  }
+  return isPanel;
+}
+
 export function inspectStickyForElement(
   el: Element,
   style: CSSStyleDeclaration,
@@ -75,10 +135,14 @@ export function inspectStickyForElement(
       const canScrollX =
         ancestor.clientWidth > 0 && ancestor.scrollWidth > ancestor.clientWidth + 1;
 
-      // `overflow-x: hidden; overflow-y: auto` is a working scroll panel for `top: 0`.
+      // `overflow-x: hidden; overflow-y: auto` is a working scroll panel for `top: 0`. A panel
+      // whose content happens to fit is fine too: the element sticks once it does not (a table in
+      // an `overflow-x: auto` wrapper on a wide screen, a short list).
       const scrollsOnStickyAxis = isHorizontalOnly
-        ? canScrollX && OVERFLOW_SCROLL_VALUES.has(overflowX)
-        : hasVerticalInset && canScrollY && OVERFLOW_SCROLL_VALUES.has(overflowY);
+        ? OVERFLOW_SCROLL_VALUES.has(overflowX)
+        : hasVerticalInset &&
+          OVERFLOW_SCROLL_VALUES.has(overflowY) &&
+          (canScrollY || isShortScrollPanel(ancestor, ctx));
       if (scrollsOnStickyAxis) break;
 
       // Check `hidden` first so browser-coerced `overflow-y: auto` from `overflow-x: hidden` blames `overflow-x: hidden`.

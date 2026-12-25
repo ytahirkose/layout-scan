@@ -1,9 +1,11 @@
+import { getComposedChildren } from "./dom";
 import { IGNORED_TAGS, isIgnoredElement } from "./ignore";
 
 export const DEFAULT_MAX_DEPTH = 200;
 
 /**
- * Traverses DOM elements under `root` in tree order (open shadow roots included), skipping ignored
+ * Traverses DOM elements under `root` in flat-tree order (open shadow roots included, slotted
+ * elements visited in their slot, so every ancestor comes before its descendants), skipping ignored
  * subtrees and bounding depth by `maxDepth`. `onIgnored` gets the top element of each skipped subtree.
  */
 export function walkElements(
@@ -37,19 +39,7 @@ export function walkElements(
 
     if (depth >= maxDepth) continue;
 
-    // Open shadow roots (closed roots report `shadowRoot === null` and stay opaque).
-    const shadow = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
-    if (shadow?.children) {
-      const shadowChildren = shadow.children;
-      for (let i = shadowChildren.length - 1; i >= 0; i--) {
-        const child = shadowChildren[i];
-        if (child) {
-          stack.push({ el: child, depth: depth + 1 });
-        }
-      }
-    }
-
-    const children = el.children;
+    const children = getComposedChildren(el);
     for (let i = children.length - 1; i >= 0; i--) {
       const child = children[i];
       if (child) {

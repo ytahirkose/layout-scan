@@ -1,6 +1,6 @@
-# layout-scan (v1.7.6) — Complete LLM & Agent Reference
+# layout-scan (v1.8.0): full reference
 
-> Zero-dependency CSS geometry, CLS, stacking-context, sticky, overflow, WCAG touch-target, and color-contrast diagnostic library (`react-scan` for CSS bugs).
+> Finds the cause of CSS layout bugs in a real browser: trapped `z-index`, broken `position: sticky`, horizontal overflow, layout shift (CLS), small touch targets and low contrast. CLI, MCP server, Playwright helper and in-page panel. No runtime dependencies.
 
 - Live Demo: https://ytahirkose.github.io/layout-scan/
 - Full Guide: https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md
@@ -57,7 +57,7 @@ export interface PlaywrightAuditOptions {
 ```
 
 ### Core Functions (`layout-scan`)
-- `scanLayout(options?: LayoutScanOptions): LayoutReport` — Synchronous single-pass audit reusing per-scan `WeakMap` style/rect/selector/react caches. 100% SSR-safe.
+- `scanLayout(options?: LayoutScanOptions): LayoutReport` — Synchronous single-pass audit reusing per-scan `WeakMap` style/rect/selector/react caches. Returns an empty report outside a browser.
 - `startLayoutScan(options?: LayoutScanOptions): () => void` — Mounts Shadow DOM HUD (`#layout-scan-hud-root` with `data-layout-scan-ignore="true"`), tracks CLS via `PerformanceObserver` (rAF-throttled), listens to resize, returns teardown cleanup.
 - `stopLayoutScan(): void` — Tears down active HUD and observers.
 - `diagnoseStackingContext(el: Element): StackingDiagnosis` — Traces ancestor stacking contexts and identifies `trappedBy`.
@@ -97,6 +97,8 @@ Uses a build-time bundled IIFE of the engine (`virtual:layout-scan-engine-source
 
 ## Detection Rules & False-Positive Safeguards
 
+The scan follows the flat tree: open shadow roots are included and slotted elements are judged by the component they are rendered in. Iframes and closed shadow roots are not scanned.
+
 ### 1. Stacking Context & Trapped `z-index`
 Triggers checked:
 `position: fixed`, `position: sticky`, positioned + numeric `z-index`, flex/grid child + numeric `z-index`, `opacity < 1` (including `%`), `transform`, `translate`, `scale`, `rotate`, `filter`, `backdrop-filter`, `perspective`, `clip-path`, `mask`, `view-transition-name`, `mix-blend-mode != normal`, `contain: layout|paint|strict|content`, `will-change` of stacking props, `transform-style: preserve-3d`, `content-visibility: auto|hidden`, `offset-path`, `isolation: isolate`. Every enclosing context is checked: the first one that loses to an overlapping element is blamed.
@@ -108,11 +110,11 @@ Safeguards:
 - Trapped `z-index` is `severity: 'medium'` only when an overlapping sibling stacking context paints above the trap (checking CSS `z-index` applicability and connected tree order); otherwise `severity: 'low'` (latent, non-failing unless `failOn.latentStacking: true`).
 
 ### 2. Broken `position: sticky`
-- `missing-inset`, `ancestor-overflow` (`hidden` and non-scrolling `auto`/`scroll`; never `clip`), axis-aware `no-scroll-room`.
+- `missing-inset`, `ancestor-overflow` (`hidden`, and `auto`/`scroll` on a box that grows with its content; never `clip`, nor a panel with a limited height or a horizontal scroller whose content currently fits), axis-aware `no-scroll-room`.
 
-### 3. Horizontal Overflow Radar
+### 3. Horizontal Overflow
 - `window.scrollX`-aware, checks `<html>` `overflow-x: hidden|clip`, skips `position: fixed` false clipping by ordinary non-containing-block ancestors, deduplicates ancestor/descendant spam, emits `host >>> inner` selectors across open shadow roots.
-- v1.6 `kind` field: `'box'` (default; the element box exceeds the viewport), `'content'` (the box fits but its text/children do not: long URLs or words, `pre`/`code`/`table` without `overflow-x: auto`; fix with `overflow-wrap: anywhere` or `overflow-x: auto`), `'document'` (the page scrolls horizontally; selector `html` when no element can be blamed, or the invisible `visibility: hidden` / `opacity: 0` element that widens the page). Ignored subtrees and invisible descendants never make an ancestor a `content` finding; right-to-left boxes are measured to the left edge (`direction: 'left'`), vertical writing modes are skipped. At most 100 `content` findings per scan (largest first); the rest are counted in `LayoutReport.omittedContentOverflows`. Elements parked entirely past the left edge in LTR pages (`left: -9999px` skip links) are not reported.
+- v1.6 `kind` field: `'box'` (default; the element box exceeds the viewport), `'content'` (the box fits but its text/children do not: long URLs or words, `pre`/`code`/`table` without `overflow-x: auto`; fix with `overflow-wrap: anywhere` or `overflow-x: auto`), `'document'` (the page scrolls horizontally; selector `html` when no element can be blamed, or the invisible `visibility: hidden` / `opacity: 0` element that widens the page). Ignored subtrees and invisible descendants never make an ancestor a `content` finding; right-to-left boxes are measured to the left edge (`direction: 'left'`), vertical writing modes are skipped. At most 100 `content` findings per scan (largest first); the rest are counted in `LayoutReport.omittedContentOverflows`. Elements parked entirely past the left edge in LTR pages (`left: -9999px` skip links) are not reported, nor are empty decorative boxes that reach past it. Open popovers and dialogs are not clipped by their DOM ancestors.
 
 ### 4. Touch Target Size (WCAG 2.2 SC 2.5.8)
 - Checks visible, enabled, non-`aria-hidden` elements matching `button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])`.
@@ -125,7 +127,7 @@ Safeguards:
 ### 5. WCAG Color Contrast (SC 1.4.3)
 - Parses `rgb()`, `rgba()`, modern space-separated `rgb(r g b / a)`, `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `transparent`, and all standard CSS Color 4 named colors.
 - Alpha-composites ancestor `background-color` layers up to `<html>` (canvas fallback: white `#ffffff`, or the browser's dark `Canvas` color when the page opts into a dark `color-scheme` via CSS or `<meta name="color-scheme">`) and applies effective ancestor `opacity`.
-- Skips elements over non-solid `background-image` gradients/images (when background color is not opaque), SVG namespace nodes, disabled controls, `aria-hidden` subtrees, visually hidden `.sr-only` text, and fully transparent glyphs (`color: transparent`).
+- Skips elements over non-solid `background-image` gradients/images (when background color is not opaque), text with a non-ancestor layer behind it (positioned or grid-stacked image or overlay, negative `z-index`, positioned `::before`/`::after`), SVG namespace nodes, disabled controls, `aria-hidden` subtrees, visually hidden `.sr-only` text, and fully transparent glyphs (`color: transparent`).
 - Requires `4.5:1` for normal text, `3:1` for large text (`>= 24px` or `>= 18.66px` bold). Emits deterministic hue-preserving compliant `suggestedColor` (`#rrggbb`).
 - Opt-in CI gating (`failOn.contrast: true` or CLI `--check-a11y`).
 
@@ -154,7 +156,7 @@ npx layout-scan check http://localhost:3000 --baseline .layout-baseline.json --f
 ```
 
 ### MCP Server (`layout-scan mcp`)
-Zero-dependency stdio JSON-RPC 2.0 server (`10 MiB` max line guard, protocol `2025-11-25`, older 2025-06-18/2025-03-26/2024-11-05 accepted) supporting `initialize`, `ping`, `tools/list`, and `tools/call`:
+Zero-dependency stdio JSON-RPC 2.0 server (`10 MiB` max line guard, protocol `2026-07-28` with per-request `_meta` and `server/discover`; `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` with `initialize` and `ping`) supporting `tools/list` and `tools/call`. Audits run one at a time; other requests are answered meanwhile, and `notifications/cancelled` stops an audit. Tools:
 - `audit_url({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), checkA11y?: false, ignore?: string[], maxPerCategory?: 25, allowHttpErrors?: false, screenshot?: false })`
 - `get_layout_snapshot({ url, viewport?: 'mobile' | 'desktop' | 'both' | 'WIDTHxHEIGHT', maxCls?: 0.1, waitForClsMs?: 250 (<= 30000), maxPerCategory?: 5, format?: 'text' | 'json', includeRects?: false, checkA11y?: false, ignore?: string[], allowHttpErrors?: false })`
 - `get_ci_guard({ targetUrl?: 'http://localhost:3000', maxCls?: 0.1, mode?: 'playwright' | 'snippet' | 'agent-prompt' })`

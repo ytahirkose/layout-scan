@@ -10,14 +10,16 @@ import {
 import {
   attachNonEnumerable,
   DISABLED_CONTROL_SELECTOR,
+  getComposedChildren,
   getComposedParent,
   isBrowser,
   makeElementWeakRef,
 } from "./dom";
+import { isIgnoredElement } from "./ignore";
 import { round1 } from "./numbers";
 import { createScanContext } from "./scan-context";
-import { isTopLayerElement } from "./stacking-context";
-import { hasNoBox, readOpacity, readStyleProperty } from "./styles";
+import { isTopLayerElement, parseNumericZIndex } from "./stacking-context";
+import { hasNoBox, isFlexOrGrid, readOpacity, readStyleProperty } from "./styles";
 import type { ScanContext } from "./types";
 import { isAriaHidden, isRendered, isVisuallyHidden } from "./visibility";
 import { DEFAULT_MAX_DEPTH, walkElements } from "./walk";
@@ -139,6 +141,144 @@ function isBodyBackgroundPropagated(ctx: ScanContext): boolean {
   return (!image || image === "none") && color?.a === 0;
 }
 
+const MEDIA_TAGS = new Set(["IMG", "VIDEO", "CANVAS", "IFRAME", "OBJECT", "EMBED", "SVG"]);
+
+function paintsBackground(style: CSSStyleDeclaration): boolean {
+  const image = readStyleProperty(style, "background-image");
+  if (image && image !== "none") return true;
+  const color = parseCssColor(readStyleProperty(style, "background-color") || "transparent");
+  return !color || color.a > 0;
+}
+
+/** A box that can lie behind text without being its ancestor (hero image, overlay, grid stack). */
+interface Backdrop {
+  el: Element;
+  rect: DOMRect;
+  zIndex: number;
+}
+
+const backdropsCache = new WeakMap<ScanContext, Backdrop[]>();
+
+/** All possible backdrops of the page, in paint-relevant (flat tree) order. Cached per scan. */
+function getBackdrops(ctx: ScanContext): Backdrop[] {
+  const cached = backdropsCache.get(ctx);
+  if (cached) return cached;
+  const backdrops: Backdrop[] = [];
+  const stack: Array<{ el: Element; stacked: boolean }> = [
+    { el: document.documentElement, stacked: false },
+  ];
+  for (let item = stack.pop(); item; item = stack.pop()) {
+    const { el, stacked } = item;
+    const style = ctx.getStyle(el);
+    if (!style || readStyleProperty(style, "display") === "none") continue;
+    if (readOpacity(style) <= 0 && !hasNoBox(style)) continue;
+    const position = readStyleProperty(style, "position");
+    const isOutOfFlow = position === "absolute" || position === "fixed";
+    const zIndex = parseNumericZIndex(readStyleProperty(style, "z-index")) ?? 0;
+    const isMedia = MEDIA_TAGS.has(el.tagName.toUpperCase());
+    if (
+      (isMedia || ((isOutOfFlow || stacked || zIndex < 0) && paintsBackground(style))) &&
+      // A fixed bar above the page only covers text while scrolled there.
+      !(position === "fixed" && zIndex > 0) &&
+      isRendered(el, style, ctx) &&
+      !isIgnoredElement(el)
+    ) {
+      const rect = ctx.getRect(el);
+      if (rect) backdrops.push({ el, rect, zIndex });
+    }
+    if (isMedia) continue;
+    const inGrid = isFlexOrGrid(style);
+    const children = getComposedChildren(el);
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (child) stack.push({ el: child, stacked: inGrid || (stacked && hasNoBox(style)) });
+    }
+  }
+  backdropsCache.set(ctx, backdrops);
+  return backdrops;
+}
+
+/** Center of the first visible text of `el` (its box may be much wider than the text). */
+function getTextCenter(el: Element, fallback: DOMRect): { x: number; y: number } {
+  let rect: DOMRect = fallback;
+  for (let node = el.firstChild; node; node = node.nextSibling) {
+    if (node.nodeType !== 3 || !node.textContent?.trim()) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const box =
+      typeof range.getBoundingClientRect === "function" ? range.getBoundingClientRect() : null;
+    if (box && box.width > 0 && box.height > 0) rect = box;
+    break;
+  }
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+const pseudoBackdropCache = new WeakMap<
+  ScanContext,
+  WeakMap<Element, Array<{ width: number; height: number }>>
+>();
+
+/** Sizes of the positioned, painted `::before` / `::after` boxes of `el`. Cached per scan. */
+function getPseudoBackdrops(
+  el: Element,
+  ctx: ScanContext,
+): Array<{ width: number; height: number }> {
+  let cache = pseudoBackdropCache.get(ctx);
+  if (!cache) {
+    cache = new WeakMap();
+    pseudoBackdropCache.set(ctx, cache);
+  }
+  const known = cache.get(el);
+  if (known) return known;
+  const boxes: Array<{ width: number; height: number }> = [];
+  for (const pseudo of ["::before", "::after"]) {
+    const style = window.getComputedStyle(el, pseudo);
+    const position = readStyleProperty(style, "position");
+    if (position !== "absolute" && position !== "fixed") continue;
+    const content = readStyleProperty(style, "content");
+    if (!content || content === "none" || content === "normal") continue;
+    if (readOpacity(style) <= 0 || !paintsBackground(style)) continue;
+    boxes.push({
+      width: Number.parseFloat(readStyleProperty(style, "width")),
+      height: Number.parseFloat(readStyleProperty(style, "height")),
+    });
+  }
+  cache.set(el, boxes);
+  return boxes;
+}
+
+/**
+ * Whether something other than an ancestor's own background is painted behind the text: an earlier
+ * or negative z-index box at the same place, or a positioned `::before` / `::after` of an ancestor.
+ * Its pixels are unknown, so the contrast cannot be judged from the ancestors' colors.
+ */
+function hasForeignBackdrop(el: Element, rect: DOMRect, ctx: ScanContext): boolean {
+  const ancestors = new Set<Element>();
+  let topLayerRoot: Element | null = null;
+  for (let node: Element | null = el; node && !topLayerRoot; node = getComposedParent(node)) {
+    ancestors.add(node);
+    // The position of a pseudo-element is not readable; its size tells an overlay from a bullet.
+    const covers = getPseudoBackdrops(node, ctx).some(
+      (box) => box.width >= rect.width / 2 && box.height >= rect.height / 2,
+    );
+    if (covers) return true;
+    if (isTopLayerElement(node)) topLayerRoot = node;
+  }
+
+  const { x, y } = getTextCenter(el, rect);
+  return getBackdrops(ctx).some((backdrop) => {
+    const box = backdrop.rect;
+    if (box.left > x || box.right < x || box.top > y || box.bottom < y) return false;
+    if (ancestors.has(backdrop.el)) return false;
+    const order = el.compareDocumentPosition(backdrop.el);
+    // Bit 16: inside the element itself. Bit 4: after it, so painted above it (unless z-index < 0).
+    if ((order & 16) !== 0) return false;
+    if ((order & 1) === 0 && (order & 4) !== 0 && backdrop.zIndex >= 0) return false;
+    // Nothing outside an open dialog or popover shows through it as part of its design.
+    return !topLayerRoot || topLayerRoot.contains(backdrop.el);
+  });
+}
+
 export function inspectContrastForElement(
   el: Element,
   style: CSSStyleDeclaration,
@@ -225,6 +365,7 @@ export function inspectContrastForElement(
 
   const rawRatio = contrastRatio(fgOpaque, bgOpaque);
   if (rawRatio >= requiredRatio) return null;
+  if (hasForeignBackdrop(el, rect, ctx)) return null;
 
   const flooredRatio = Math.floor(rawRatio * 100) / 100;
   const foregroundColor = rgbToHex(fgOpaque);

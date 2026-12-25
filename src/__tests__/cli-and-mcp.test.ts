@@ -122,6 +122,11 @@ describe("CLI ergonomics", () => {
   it("does not guess a scheme for bare names (file names must not become DNS lookups)", () => {
     expect(normalizeCheckUrl("localhost:5173")).toBe("http://localhost:5173/");
     expect(normalizeCheckUrl("127.0.0.1:8080/a")).toBe("http://127.0.0.1:8080/a");
+    expect(normalizeCheckUrl("localhost:3000?tab=1")).toBe("http://localhost:3000/?tab=1");
+    expect(normalizeCheckUrl("localhost:3000#a")).toBe("http://localhost:3000/#a");
+    for (const value of ["example.com:8080", "my-host:3000/a"]) {
+      expect(() => normalizeCheckUrl(value)).toThrow(`or http://${value} for a local dev server`);
+    }
     expect(() => normalizeCheckUrl("index.html")).toThrow(
       /Invalid URL "index.html".*file:\/\/\/absolute\/path\/index.html/,
     );
@@ -565,5 +570,120 @@ describe("MCP oversized line framing and DevTools stderr tail", () => {
     stderr.write("noise ".repeat(14_000));
     stderr.write("\nDevTools listening on ws://127.0.0.1:49152/devtools/browser/abc\n");
     await expect(promise).resolves.toBe(49152);
+  });
+});
+
+describe("MCP 2026-07-28 (no handshake)", () => {
+  const PREFIX = "io.modelcontextprotocol/";
+  const meta = (version: unknown = "2026-07-28") => ({
+    _meta: {
+      [`${PREFIX}protocolVersion`]: version,
+      [`${PREFIX}clientCapabilities`]: {},
+    },
+  });
+  const send = (method: string, params?: Record<string, unknown>) =>
+    handleMcpMessage(
+      { jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) },
+      { auditUrl: stub() },
+    );
+  const serverInfo = { [`${PREFIX}serverInfo`]: { name: "layout-scan" } };
+
+  it("answers server/discover, tools/list and tools/call without initialize", async () => {
+    expect((await send("server/discover", meta()))?.result).toMatchObject({
+      resultType: "complete",
+      supportedVersions: ["2026-07-28"],
+      capabilities: { tools: {} },
+      ttlMs: expect.any(Number),
+      cacheScope: "public",
+      _meta: serverInfo,
+    });
+    const list = (await send("tools/list", meta()))?.result as { tools: unknown[] };
+    expect(list).toMatchObject({ resultType: "complete", cacheScope: "public", _meta: serverInfo });
+    expect(list.tools).toHaveLength(3);
+    const call = await send("tools/call", {
+      ...meta(),
+      name: "audit_url",
+      arguments: { url: "http://localhost:3000" },
+    });
+    expect(call?.result).toMatchObject({
+      resultType: "complete",
+      isError: false,
+      structuredContent: { passed: true },
+      _meta: serverInfo,
+    });
+  });
+
+  it("rejects other versions, missing metadata and removed methods with the specified codes", async () => {
+    expect((await send("tools/list", meta("1900-01-01")))?.error).toMatchObject({
+      code: -32022,
+      data: { supported: ["2026-07-28"], requested: "1900-01-01" },
+    });
+    expect((await send("server/discover"))?.error?.code).toBe(-32602);
+    expect((await send("tools/list", meta(7)))?.error?.code).toBe(-32602);
+    const noCapabilities = { _meta: { [`${PREFIX}protocolVersion`]: "2026-07-28" } };
+    expect((await send("tools/list", noCapabilities))?.error?.code).toBe(-32602);
+    expect((await send("ping", meta()))?.error?.code).toBe(-32601);
+    expect((await send("tools/call", { ...meta(), name: "nope" }))?.error?.code).toBe(-32602);
+  });
+
+  it("keeps results of the handshake versions unchanged", async () => {
+    const list = await send("tools/list", { _meta: { progressToken: 1 } });
+    expect(Object.keys(list?.result as object)).toEqual(["tools"]);
+    expect((await send("ping"))?.result).toEqual({});
+  });
+});
+
+describe("MCP requests while an audit runs", () => {
+  it("answers other requests at once and drops cancelled calls", async () => {
+    const { PassThrough } = await import("node:stream");
+    const { startMcpStdioServer } = await import("../cli/mcp/server");
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const ids: number[] = [];
+    output.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").trim().split("\n")) {
+        ids.push((JSON.parse(line) as { id: number }).id);
+      }
+    });
+    const audited: string[] = [];
+    let finishFirst = (): void => undefined;
+    const firstMayFinish = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    const answer = stub();
+    const done = startMcpStdioServer(input, output, {
+      auditUrl: async (options) => {
+        audited.push(options.url);
+        if (options.url.endsWith("/1")) await firstMayFinish;
+        return answer(options);
+      },
+    });
+    const write = (message: object): void => {
+      input.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    };
+    const audit = (id: number): void =>
+      write({
+        id,
+        method: "tools/call",
+        params: { name: "audit_url", arguments: { url: `http://localhost/${id}` } },
+      });
+    const cancel = (requestId: number): void =>
+      write({ method: "notifications/cancelled", params: { requestId } });
+
+    audit(1);
+    audit(2);
+    audit(3);
+    write({ id: 4, method: "tools/list" });
+    await vi.waitFor(() => expect(ids).toEqual([4]));
+    cancel(1);
+    cancel(2);
+    cancel(99);
+    write({ id: 5, method: "ping" });
+    await vi.waitFor(() => expect(ids).toEqual([4, 5]));
+    finishFirst();
+    input.end();
+    await done;
+    expect(ids).toEqual([4, 5, 3]);
+    expect(audited).toEqual(["http://localhost/1", "http://localhost/3"]);
   });
 });

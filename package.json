@@ -1,8 +1,8 @@
 {
   "name": "layout-scan",
   "mcpName": "io.github.ytahirkose/layout-scan",
-  "version": "1.7.6",
-  "description": "Visual CSS geometry X-ray for CLS layout shifts, mobile horizontal overflow, trapped z-index stacking contexts, broken position: sticky, WCAG touch targets & color contrast — with agent snapshots, MCP server, CLI URL checker, baseline gating, SARIF / GitHub annotations, and Playwright CI assertions.",
+  "version": "1.8.0",
+  "description": "Finds the cause of CSS layout bugs: trapped z-index, broken position: sticky, horizontal overflow, layout shift (CLS), small touch targets and low contrast. CLI, MCP server, Playwright helper and browser panel.",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -105,7 +105,7 @@
     "mcp-server"
   ],
   "author": {
-    "name": "Yasar Tahir Kose",
+    "name": "Yaşar Tahir Köse",
     "email": "ytahirkose@gmail.com",
     "url": "https://github.com/ytahirkose"
   },
