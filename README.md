@@ -7,7 +7,7 @@ Zero-dependency CSS layout auditor for developers and AI agents. Catches trapped
 [![Demo](https://img.shields.io/badge/demo-live-0EA5E9.svg)](https://ytahirkose.github.io/layout-scan/)
 [![License](https://img.shields.io/badge/license-MIT-yellow.svg)](https://github.com/ytahirkose/layout-scan/blob/main/LICENSE)
 
-[Demo](https://ytahirkose.github.io/layout-scan/) · [Guide](https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md) · [Security](https://github.com/ytahirkose/layout-scan/blob/main/SECURITY.md) · [Changelog](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)
+[Demo](https://ytahirkose.github.io/layout-scan/) · [Guide](https://github.com/ytahirkose/layout-scan/blob/main/docs/GUIDE.md) · [Security](https://github.com/ytahirkose/layout-scan/blob/main/SECURITY.md) · [Glama MCP](https://glama.ai/mcp/servers/ytahirkose/layout-scan) · [Changelog](https://github.com/ytahirkose/layout-scan/blob/main/CHANGELOG.md)
 
 ## Install
 
